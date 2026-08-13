@@ -50,7 +50,14 @@ endif()
 # one implementation; main.cpp stays a thin argv wrapper with nothing to test.
 # ---------------------------------------------------------------------------
 add_library(wavlib STATIC
-  src/version.cpp)
+  src/version.cpp
+  src/error.cpp
+  src/riff.cpp
+  src/audio_buffer.cpp
+  src/wav.cpp
+  src/io.cpp
+  src/audio_ops.cpp
+  src/wav_writer.cpp)
 
 # PUBLIC: wavlib compiles with this include path, AND so does anything that
 # links wavlib. That is the only reason app/ and tests/ can say
@@ -82,7 +89,9 @@ FetchContent_MakeAvailable(Catch2)
 
 enable_testing()
 
-add_executable(wavtool_tests tests/test_version.cpp)
+add_executable(wavtool_tests tests/test_version.cpp tests/test_result.cpp tests/test_riff.cpp
+  tests/test_audio_buffer.cpp tests/test_wav.cpp tests/test_io.cpp tests/test_audio_ops.cpp
+  tests/test_wav_writer.cpp)
 target_link_libraries(wavtool_tests PRIVATE wavlib wavtool_flags Catch2::Catch2WithMain)
 
 # Catch ships a helper module in extras/. catch_discover_tests runs the test
