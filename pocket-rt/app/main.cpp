@@ -1,0 +1,84 @@
+#include <charconv>
+#include <chrono>
+#include <cstddef>
+#include <iostream>
+#include <optional>
+#include <ostream>
+#include <span>
+#include <string_view>
+#include <thread>
+#include <utility>
+
+#include "pocket/audio_buffer.hpp"
+#include "pocket/click_track.hpp"
+#include "pocket/error.hpp"
+#include "pocket/io.hpp"
+#include "pocket/player.hpp"
+#include "pocket/wav.hpp"
+
+namespace {
+
+std::optional<pocket::AudioBuffer> load(std::string_view path) {
+  auto bytes = pocket::read_file(path);
+  if (!bytes.ok()) {
+    std::cerr << "pocket-rt: " << path << ": " << pocket::to_string(bytes.error()) << '\n';
+    return std::nullopt;
+  }
+  auto audio = pocket::parse_wav(bytes.value());
+  if (!audio.ok()) {
+    std::cerr << "pocket-rt: " << path << ": " << pocket::to_string(audio.error()) << '\n';
+    return std::nullopt;
+  }
+  return std::move(audio).value();
+}
+
+std::optional<double> parse_double(std::string_view text) {
+  double value = 0;
+  const char* begin = text.data();
+  const char* end = text.data() + text.size();
+  const auto parse_result = std::from_chars(begin, end, value);
+  if (parse_result.ec != std::errc{} || parse_result.ptr != end) {
+    return std::nullopt;
+  }
+  return value;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  const std::span<char*> args(argv, static_cast<std::size_t>(argc));
+
+  if (args.size() != 2 && args.size() != 3) {
+    std::cerr << "usage: pocket-rt <file.wav> [bpm]\n";
+    return 2;
+  }
+
+  auto buffer = load(args[1]);
+  if (!buffer) {
+    return 1;
+  }
+
+  if (args.size() == 3) {
+    const auto bpm = parse_double(args[2]);
+    if (!bpm || *bpm <= 0) {
+      std::cerr << "pocket-rt: '" << args[2] << "' is not a positive bpm\n";
+      return 2;
+    }
+    buffer = pocket::add_click_track(*buffer, *bpm);
+  }
+
+  auto player = pocket::Player::create(*buffer);
+  if (!player) {
+    std::cerr << "pocket-rt: could not open audio output device\n";
+    return 1;
+  }
+
+  std::cout << "playing " << buffer->frame_count() << " frames at " << buffer->sample_rate()
+            << " Hz...\n";
+  player->start();
+  while (!player->finished()) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+
+  return 0;
+}
