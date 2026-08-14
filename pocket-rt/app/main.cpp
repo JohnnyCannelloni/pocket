@@ -14,6 +14,7 @@
 #include "pocket/error.hpp"
 #include "pocket/io.hpp"
 #include "pocket/player.hpp"
+#include "pocket/resample.hpp"
 #include "pocket/wav.hpp"
 
 namespace {
@@ -48,8 +49,8 @@ std::optional<double> parse_double(std::string_view text) {
 int main(int argc, char** argv) {
   const std::span<char*> args(argv, static_cast<std::size_t>(argc));
 
-  if (args.size() != 2 && args.size() != 3) {
-    std::cerr << "usage: pocket-rt <file.wav> [bpm]\n";
+  if (args.size() < 2 || args.size() > 4) {
+    std::cerr << "usage: pocket-rt <file.wav> [bpm] [speed]\n";
     return 2;
   }
 
@@ -58,13 +59,25 @@ int main(int argc, char** argv) {
     return 1;
   }
 
-  if (args.size() == 3) {
+  if (args.size() >= 3) {
     const auto bpm = parse_double(args[2]);
     if (!bpm || *bpm <= 0) {
       std::cerr << "pocket-rt: '" << args[2] << "' is not a positive bpm\n";
       return 2;
     }
     buffer = pocket::add_click_track(*buffer, *bpm);
+  }
+
+  // Resampling runs *after* the click track is mixed in, not before: the
+  // click needs to speed up along with the music, not stay independent of
+  // it. Resampling the combined buffer keeps both locked together.
+  if (args.size() == 4) {
+    const auto speed = parse_double(args[3]);
+    if (!speed || *speed <= 0) {
+      std::cerr << "pocket-rt: '" << args[3] << "' is not a positive speed\n";
+      return 2;
+    }
+    buffer = pocket::resample_speed(*buffer, *speed);
   }
 
   auto player = pocket::Player::create(*buffer);

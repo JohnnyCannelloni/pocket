@@ -72,7 +72,8 @@ add_library(pocketlib STATIC
   src/audio_buffer.cpp
   src/wav.cpp
   src/player.cpp
-  src/click_track.cpp)
+  src/click_track.cpp
+  src/resample.cpp)
 
 # PUBLIC: pocketlib compiles with this include path, AND so does anything that
 # links pocketlib. That is the only reason app/ and tests/ can say
@@ -108,7 +109,8 @@ FetchContent_MakeAvailable(Catch2)
 enable_testing()
 
 add_executable(pocket_tests tests/test_version.cpp tests/test_result.cpp tests/test_riff.cpp
-  tests/test_io.cpp tests/test_audio_buffer.cpp tests/test_wav.cpp tests/test_click_track.cpp)
+  tests/test_io.cpp tests/test_audio_buffer.cpp tests/test_wav.cpp tests/test_click_track.cpp
+  tests/test_resample.cpp)
 target_link_libraries(pocket_tests PRIVATE pocketlib pocket_flags Catch2::Catch2WithMain)
 
 # Catch ships a helper module in extras/. catch_discover_tests runs the test
