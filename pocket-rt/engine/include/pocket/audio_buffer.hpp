@@ -7,16 +7,12 @@
 
 namespace pocket {
 
-// Decoded PCM samples, normalized to float in [-1, 1], plus the metadata
-// needed to interpret them. Rule of 0, same reasoning as wavtool's version:
-// std::vector already owns the storage correctly, nothing to write by hand.
+// Decoded PCM samples (float, normalized to [-1, 1]) plus the metadata to
+// interpret them. Rule of 0 -- std::vector already manages the storage.
 //
-// float instead of int16_t: this feeds the WSOLA time-stretch and
-// click-track mixing later, both of which do real arithmetic (resampling,
-// overlap-add gain windows) that's naturally lossy and awkward in
-// fixed-point. This buffer is filled once at load time, off the real-time
-// thread -- the audio callback itself never touches a std::vector, it reads
-// from separate preallocated/ring buffers fed by this one.
+// float, not int16_t: feeds resampling/mixing math that's awkward in
+// fixed-point. Filled once at load time; the real-time audio callback
+// never touches this directly, only preallocated buffers fed from it.
 class AudioBuffer {
  public:
   AudioBuffer(std::uint32_t sample_rate, std::uint16_t channel_count,

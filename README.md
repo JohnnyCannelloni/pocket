@@ -10,8 +10,10 @@ are sub-5ms round-trip latency and **zero allocations in the audio callback**.
 
 | Path | What |
 |---|---|
-| [`wavtool/`](wavtool/) | Warm-up CLI: hand-rolled RIFF/WAV parser, `AudioBuffer`, gain/mono/trim. Its code moves into the main engine. |
-| `pocket-rt/` | The trainer itself. Not started yet. |
+| [`wavtool/`](wavtool/) | Warm-up CLI, done and frozen. Hand-rolled RIFF/WAV parser, `AudioBuffer`, gain/mono/trim. Its reusable code moved into `pocket-rt/engine`. |
+| [`pocket-rt/`](pocket-rt/) | The trainer itself. Two independent subprojects, one per agent — see [`pocket-rt/CLAUDE.md`](pocket-rt/CLAUDE.md). |
+| [`pocket-rt/engine/`](pocket-rt/engine/) | Audio I/O, DSP (resampling, click track, WSOLA), WAV parsing, and (soon) MIDI input + timing analysis. |
+| [`pocket-rt/ui/`](pocket-rt/ui/) | Dear ImGui + GLFW frontend. |
 | [`docs/`](docs/) | Increment plans and working notes. |
 
 ## Intended architecture
@@ -27,28 +29,37 @@ Four threads, no locks between them:
 All cross-thread data moves through lock-free SPSC ring buffers and preallocated
 pools.
 
-Planned stack: CMake + FetchContent, miniaudio (CoreAudio backend), RtMidi,
-dr_wav/dr_mp3, Dear ImGui + GLFW, Catch2, Google Benchmark. Developed on macOS
-with Apple Clang.
+Stack: CMake + FetchContent, miniaudio (CoreAudio backend), Dear ImGui + GLFW,
+Catch2. RtMidi and Google Benchmark planned but not yet wired in. Developed on
+macOS with Apple Clang.
 
 ## Build
 
 Requires CMake ≥ 3.25, a C++20 compiler, and Ninja.
 
 ```sh
-cd wavtool
+cd pocket-rt
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
 cmake --build build
 ctest --test-dir build --output-on-failure
+./build/ui/pocket-rt          # the GUI
+./build/engine/pocket_engine_cli <file.wav> [bpm] [speed]   # engine CLI
 ```
 
+Pass `-DPOCKET_BUILD_UI=OFF` to build and test just the engine, skipping
+GLFW/Dear ImGui entirely — see `pocket-rt/engine/CLAUDE.md`.
+
+wavtool builds the same way from `wavtool/`, but it's finished and not under
+active development.
+
 Debug builds are ASan + UBSan instrumented. All first-party code compiles under
-`-Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion -Wsign-conversion`;
-those flags are scoped to a `wavtool_flags` INTERFACE target so they never reach
-vendored dependencies.
+`-Wall -Wextra -Werror -Wpedantic -Wshadow -Wconversion -Wsign-conversion`,
+scoped to a `pocket_flags` INTERFACE target so they never reach vendored
+dependencies.
 
 ## Status
 
-`wavtool` increment 1 complete — build skeleton, lib/app/test targets, no audio
-logic yet. Next: the parse-path error type. See
-[`docs/plan-increment-01.md`](docs/plan-increment-01.md).
+wavtool is complete. In `pocket-rt`: WAV loading, playback, a metronome click
+track, and naive speed-shifting all work end to end, verified against real
+audio output. Next up is WSOLA — time-stretching without the pitch shift the
+naive resampler currently introduces.
