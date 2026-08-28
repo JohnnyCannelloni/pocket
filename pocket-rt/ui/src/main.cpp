@@ -185,7 +185,7 @@ void PocketApp::draw() {
   ImGui::SeparatorText("Playback");
   ImGui::BeginDisabled(playing || !loaded_buffer_);
 
-  ImGui::Checkbox("Click track", &click_track_enabled_);
+  ImGui::Checkbox("Metronome", &click_track_enabled_);
   ImGui::SameLine();
   ImGui::BeginDisabled(!click_track_enabled_);
   ImGui::SetNextItemWidth(100.0f);
@@ -193,7 +193,7 @@ void PocketApp::draw() {
   ImGui::EndDisabled();
 
   ImGui::SetNextItemWidth(140.0f);
-  ImGui::DragFloat("Speed", &speed_, 0.01f, kMinSpeed, kMaxSpeed, "%.2fx");
+  ImGui::SliderFloat("Speed", &speed_, kMinSpeed, kMaxSpeed, "%.2fx");
 
   ImGui::EndDisabled();
 
