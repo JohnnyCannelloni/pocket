@@ -1,5 +1,5 @@
 # pocket_engine -- audio I/O, WAV parsing, and DSP (resampling, click track,
-# and WSOLA once it lands). MIDI input and timing analysis land here too.
+# WSOLA). MIDI input and timing analysis land here too.
 # No UI code lives in this directory, and nothing in here includes anything
 # from ui/ -- the boundary runs the other way, see include/pocket/*.hpp.
 
@@ -28,7 +28,8 @@ add_library(pocket_engine STATIC
   src/wav.cpp
   src/player.cpp
   src/click_track.cpp
-  src/resample.cpp)
+  src/resample.cpp
+  src/wsola.cpp)
 
 # PUBLIC: pocket_engine compiles with this include path, AND so does anything
 # that links pocket_engine -- ui/ included. That is the only reason any
@@ -74,7 +75,8 @@ add_executable(pocket_engine_tests
   tests/test_audio_buffer.cpp
   tests/test_wav.cpp
   tests/test_click_track.cpp
-  tests/test_resample.cpp)
+  tests/test_resample.cpp
+  tests/test_wsola.cpp)
 target_link_libraries(pocket_engine_tests PRIVATE pocket_engine pocket_flags Catch2::Catch2WithMain)
 
 # Catch ships a helper module in extras/. catch_discover_tests runs the test

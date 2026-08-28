@@ -14,8 +14,8 @@
 #include "pocket/error.hpp"
 #include "pocket/io.hpp"
 #include "pocket/player.hpp"
-#include "pocket/resample.hpp"
 #include "pocket/wav.hpp"
+#include "pocket/wsola.hpp"
 
 namespace {
 
@@ -68,16 +68,16 @@ int main(int argc, char** argv) {
     buffer = pocket::add_click_track(*buffer, *bpm);
   }
 
-  // Resampling runs *after* the click track is mixed in, not before: the
-  // click needs to speed up along with the music, not stay independent of
-  // it. Resampling the combined buffer keeps both locked together.
+  // Time-stretching runs *after* the click track is mixed in, not before:
+  // the click needs to speed up along with the music, not stay independent
+  // of it. Stretching the combined buffer keeps both locked together.
   if (args.size() == 4) {
     const auto speed = parse_double(args[3]);
     if (!speed || *speed <= 0) {
       std::cerr << "pocket-rt: '" << args[3] << "' is not a positive speed\n";
       return 2;
     }
-    buffer = pocket::resample_speed(*buffer, *speed);
+    buffer = pocket::wsola_stretch(*buffer, *speed);
   }
 
   auto player = pocket::Player::create(*buffer);
