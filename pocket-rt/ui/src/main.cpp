@@ -34,6 +34,84 @@ constexpr float kMaxBpm = 300.0f;
 constexpr float kMinSpeed = 0.25f;
 constexpr float kMaxSpeed = 2.0f;
 
+// A small, deliberate palette in place of ImGui::StyleColorsDark()'s stock
+// blue-on-gray -- warm charcoal neutrals (closer to a hardware mixer panel
+// than a generic dashboard) with a single amber accent reserved for primary
+// actions and "live" state, and a warm off-white text so it doesn't read as
+// cold/default. Kept as named constants so every widget pulls from the same
+// small set of colors instead of literals scattered per call site.
+constexpr ImVec4 kColorBg(0.078f, 0.086f, 0.102f, 1.00f);
+constexpr ImVec4 kColorPanel(0.110f, 0.122f, 0.141f, 1.00f);
+constexpr ImVec4 kColorFrame(0.149f, 0.165f, 0.192f, 1.00f);
+constexpr ImVec4 kColorFrameHover(0.184f, 0.204f, 0.235f, 1.00f);
+constexpr ImVec4 kColorFrameActive(0.220f, 0.243f, 0.278f, 1.00f);
+constexpr ImVec4 kColorBorder(0.227f, 0.247f, 0.278f, 0.70f);
+constexpr ImVec4 kColorText(0.929f, 0.922f, 0.902f, 1.00f);
+constexpr ImVec4 kColorTextMuted(0.541f, 0.553f, 0.576f, 1.00f);
+constexpr ImVec4 kColorAccent(0.851f, 0.604f, 0.267f, 1.00f);
+constexpr ImVec4 kColorAccentHover(0.902f, 0.675f, 0.361f, 1.00f);
+constexpr ImVec4 kColorAccentActive(0.741f, 0.510f, 0.212f, 1.00f);
+constexpr ImVec4 kColorOnAccent(0.129f, 0.086f, 0.020f, 1.00f);  // text on an amber button
+constexpr ImVec4 kColorLedOn(0.357f, 0.788f, 0.486f, 1.00f);
+constexpr ImVec4 kColorLedOff(0.322f, 0.337f, 0.365f, 1.00f);
+constexpr ImVec4 kColorError(0.878f, 0.478f, 0.431f, 1.00f);
+
+constexpr ImVec2 kButtonSize(112.0f, 0.0f);
+constexpr float kCardGap = 18.0f;
+
+// Set once in main() after the font atlas is built -- see the font-loading
+// comment there. Left null (falling back to the default font) if the file
+// couldn't be loaded, so a missing font never turns into a crash.
+ImFont* g_display_font = nullptr;
+
+void apply_theme() {
+  ImGuiStyle& style = ImGui::GetStyle();
+
+  style.WindowPadding = ImVec2(24.0f, 22.0f);
+  style.FramePadding = ImVec2(10.0f, 6.0f);
+  style.ItemSpacing = ImVec2(10.0f, 10.0f);
+  style.ItemInnerSpacing = ImVec2(8.0f, 6.0f);
+  style.IndentSpacing = 14.0f;
+  style.ScrollbarSize = 14.0f;
+  style.GrabMinSize = 10.0f;
+  style.WindowBorderSize = 0.0f;  // the root window fills the whole viewport; an edge border has nothing to set off
+  style.ChildBorderSize = 1.0f;
+  style.FrameBorderSize = 1.0f;
+  style.PopupBorderSize = 1.0f;
+  style.FrameRounding = 4.0f;
+  style.GrabRounding = 4.0f;
+  style.ChildRounding = 6.0f;
+  style.PopupRounding = 4.0f;
+  style.ScrollbarRounding = 6.0f;
+
+  ImVec4* colors = style.Colors;
+  colors[ImGuiCol_WindowBg] = kColorBg;
+  colors[ImGuiCol_ChildBg] = kColorPanel;
+  colors[ImGuiCol_PopupBg] = kColorPanel;
+  colors[ImGuiCol_Border] = kColorBorder;
+  colors[ImGuiCol_BorderShadow] = ImVec4(0.0f, 0.0f, 0.0f, 0.0f);
+  colors[ImGuiCol_FrameBg] = kColorFrame;
+  colors[ImGuiCol_FrameBgHovered] = kColorFrameHover;
+  colors[ImGuiCol_FrameBgActive] = kColorFrameActive;
+  colors[ImGuiCol_Text] = kColorText;
+  colors[ImGuiCol_TextDisabled] = kColorTextMuted;
+  colors[ImGuiCol_TextSelectedBg] = ImVec4(kColorAccent.x, kColorAccent.y, kColorAccent.z, 0.35f);
+  colors[ImGuiCol_CheckMark] = kColorAccent;
+  colors[ImGuiCol_SliderGrab] = kColorAccent;
+  colors[ImGuiCol_SliderGrabActive] = kColorAccentHover;
+  colors[ImGuiCol_Button] = kColorFrame;
+  colors[ImGuiCol_ButtonHovered] = kColorFrameHover;
+  colors[ImGuiCol_ButtonActive] = kColorFrameActive;
+  colors[ImGuiCol_Separator] = kColorBorder;
+  colors[ImGuiCol_SeparatorHovered] = kColorAccent;
+  colors[ImGuiCol_SeparatorActive] = kColorAccent;
+  colors[ImGuiCol_ScrollbarBg] = kColorBg;
+  colors[ImGuiCol_ScrollbarGrab] = kColorFrame;
+  colors[ImGuiCol_ScrollbarGrabHovered] = kColorFrameHover;
+  colors[ImGuiCol_ScrollbarGrabActive] = kColorFrameActive;
+  colors[ImGuiCol_NavCursor] = kColorAccent;
+}
+
 std::string format_duration(double seconds) {
   const int total_ms = static_cast<int>(seconds * 1000.0 + 0.5);
   char text[32];
@@ -50,7 +128,7 @@ void draw_transport_led(bool playing) {
   const ImVec2 top_left = ImGui::GetCursorScreenPos();
   const ImVec2 center(top_left.x + radius, top_left.y + ImGui::GetFrameHeight() * 0.5f);
 
-  ImVec4 color = playing ? ImVec4(0.30f, 0.85f, 0.40f, 1.0f) : ImVec4(0.4f, 0.4f, 0.42f, 1.0f);
+  ImVec4 color = playing ? kColorLedOn : kColorLedOff;
   if (playing) {
     // Slow pulse so the LED doesn't just look like a static dot -- makes
     // clear something is actively happening without claiming to measure it.
@@ -63,6 +141,38 @@ void draw_transport_led(bool playing) {
   ImGui::TextUnformatted(playing ? "Playing" : "Stopped");
 }
 
+// A small caps label with an accent tick, in place of ImGui::SeparatorText,
+// marking the start of a section (Source, Playback) above its card.
+void draw_section_label(const char* text) {
+  const ImVec2 pos = ImGui::GetCursorScreenPos();
+  const float tick_height = ImGui::GetTextLineHeight();
+  ImGui::GetWindowDrawList()->AddRectFilled(pos, ImVec2(pos.x + 3.0f, pos.y + tick_height),
+                                             ImGui::GetColorU32(kColorAccent));
+  ImGui::Indent(10.0f);
+  ImGui::TextColored(kColorTextMuted, "%s", text);
+  ImGui::Unindent(10.0f);
+  ImGui::Spacing();
+}
+
+// Wraps a section's controls in a bordered, tinted card instead of leaving
+// them flush against the window background -- gives Source and Playback a
+// visible boundary instead of relying on the label text alone.
+// AutoResizeY means each card sizes itself to its own content (a fixed
+// height would either clip a wrapped error line or leave dead space when
+// there isn't one), so callers don't need to know their own content height.
+void begin_card(const char* id) {
+  ImGui::PushStyleColor(ImGuiCol_ChildBg, kColorPanel);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18.0f, 16.0f));
+  ImGui::BeginChild(id, ImVec2(0.0f, 0.0f), ImGuiChildFlags_Borders | ImGuiChildFlags_AutoResizeY,
+                     ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+  ImGui::PopStyleVar();
+}
+
+void end_card() {
+  ImGui::EndChild();
+  ImGui::PopStyleColor();
+}
+
 // Holds the loaded file, the buffer actually fed to playback (click track and
 // speed applied), and the Player. Declaration order matters here:
 // Player::create() stores a pointer into the AudioBuffer it's given, so
@@ -72,7 +182,13 @@ class PocketApp {
  public:
   void draw();
 
+  // Same load path as typing a path and pressing Load/Enter -- lets the
+  // GLFW drop callback in main() hand off a dropped file without knowing
+  // anything about PocketApp's internals.
+  void load_dropped_file(const char* path);
+
  private:
+  bool is_playing() const;
   void load();
   void play();
 
@@ -89,6 +205,20 @@ class PocketApp {
   std::optional<pocket::Player> player_;
   std::string play_error_;
 };
+
+// Player::finished() is safe to poll from any thread (see player.hpp) --
+// this is the only playback state the engine currently exposes.
+bool PocketApp::is_playing() const {
+  return player_.has_value() && !player_->finished();
+}
+
+void PocketApp::load_dropped_file(const char* path) {
+  if (is_playing()) {
+    return;
+  }
+  std::snprintf(path_buf_, sizeof(path_buf_), "%s", path);
+  load();
+}
 
 void PocketApp::load() {
   // A fresh load invalidates any in-flight playback -- destroy the Player
@@ -156,33 +286,64 @@ void PocketApp::draw() {
                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
 
-  // Player::finished() is safe to poll from any thread (see player.hpp) --
-  // this is the only playback state the engine currently exposes.
-  const bool playing = player_.has_value() && !player_->finished();
+  const bool playing = is_playing();
 
-  ImGui::SeparatorText("Source");
+  if (g_display_font != nullptr) {
+    ImGui::PushFont(g_display_font);
+  }
+  ImGui::TextColored(kColorAccent, "POCKET");
+  if (g_display_font != nullptr) {
+    ImGui::PopFont();
+  }
+  ImGui::SameLine(0.0f, 14.0f);
+  ImGui::AlignTextToFramePadding();
+  ImGui::TextColored(kColorTextMuted, "practice player");
+
+  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+  ImGui::Separator();
+  ImGui::Dummy(ImVec2(0.0f, kCardGap));
+
+  draw_section_label("SOURCE");
+  begin_card("##source_card");
   ImGui::BeginDisabled(playing);
-  ImGui::SetNextItemWidth(-110.0f);
+  ImGui::SetNextItemWidth(-(kButtonSize.x + 20.0f));
   const bool enter_pressed =
-      ImGui::InputTextWithHint("##path", "path to .wav file", path_buf_, sizeof(path_buf_),
-                                ImGuiInputTextFlags_EnterReturnsTrue);
+      ImGui::InputTextWithHint("##path", "path to .wav file, or drop one here", path_buf_,
+                                sizeof(path_buf_), ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
-  const bool load_pressed = ImGui::Button("Load", ImVec2(100.0f, 0.0f));
+  const bool load_pressed = ImGui::Button("Load", kButtonSize);
   ImGui::EndDisabled();
   if (!playing && (enter_pressed || load_pressed)) {
     load();
   }
 
+  ImGui::Spacing();
   if (!load_error_.empty()) {
-    ImGui::TextColored(ImVec4(0.9f, 0.35f, 0.35f, 1.0f), "%s", load_error_.c_str());
+    ImGui::TextColored(kColorError, "%s", load_error_.c_str());
   } else if (loaded_buffer_) {
-    ImGui::TextDisabled("%s   %u Hz   %u ch", format_duration(duration_seconds_).c_str(),
-                         loaded_buffer_->sample_rate(), loaded_buffer_->channel_count());
+    // The duration is the one number a player screen is built around --
+    // worth the larger display font, the way a duration/BPM readout reads
+    // larger than its own label in most audio software.
+    if (g_display_font != nullptr) {
+      ImGui::PushFont(g_display_font);
+    }
+    ImGui::TextColored(kColorText, "%s", format_duration(duration_seconds_).c_str());
+    if (g_display_font != nullptr) {
+      ImGui::PopFont();
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(kColorTextMuted, "%u Hz   %u ch", loaded_buffer_->sample_rate(),
+                        loaded_buffer_->channel_count());
   } else {
-    ImGui::TextDisabled("No file loaded");
+    ImGui::TextColored(kColorTextMuted, "No file loaded");
   }
+  end_card();
 
-  ImGui::SeparatorText("Playback");
+  ImGui::Dummy(ImVec2(0.0f, kCardGap));
+
+  draw_section_label("PLAYBACK");
+  begin_card("##playback_card");
   ImGui::BeginDisabled(playing || !loaded_buffer_);
 
   ImGui::Checkbox("Metronome", &click_track_enabled_);
@@ -192,14 +353,23 @@ void PocketApp::draw() {
   ImGui::DragFloat("BPM", &bpm_, 1.0f, kMinBpm, kMaxBpm, "%.0f");
   ImGui::EndDisabled();
 
-  ImGui::SetNextItemWidth(140.0f);
+  ImGui::SetNextItemWidth(180.0f);
   ImGui::SliderFloat("Speed", &speed_, kMinSpeed, kMaxSpeed, "%.2fx");
 
   ImGui::EndDisabled();
+  end_card();
 
-  ImGui::Spacing();
+  ImGui::Dummy(ImVec2(0.0f, kCardGap));
+  ImGui::Separator();
+  ImGui::Dummy(ImVec2(0.0f, 12.0f));
+
   ImGui::BeginDisabled(playing || !loaded_buffer_);
-  const bool play_pressed = ImGui::Button("Play", ImVec2(100.0f, 0.0f));
+  ImGui::PushStyleColor(ImGuiCol_Button, kColorAccent);
+  ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kColorAccentHover);
+  ImGui::PushStyleColor(ImGuiCol_ButtonActive, kColorAccentActive);
+  ImGui::PushStyleColor(ImGuiCol_Text, kColorOnAccent);
+  const bool play_pressed = ImGui::Button("Play", kButtonSize);
+  ImGui::PopStyleColor(4);
   ImGui::EndDisabled();
   if (play_pressed) {
     play();
@@ -207,7 +377,7 @@ void PocketApp::draw() {
 
   ImGui::SameLine();
   ImGui::BeginDisabled(true);
-  ImGui::Button("Pause", ImVec2(100.0f, 0.0f));
+  ImGui::Button("Pause", kButtonSize);
   ImGui::EndDisabled();
   if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
     // Known engine gap -- see the summary handed back with this change:
@@ -215,14 +385,29 @@ void PocketApp::draw() {
     ImGui::SetTooltip("Not supported yet -- Player has no pause/resume.");
   }
 
-  ImGui::SameLine();
+  ImGui::SameLine(0.0f, 24.0f);
   draw_transport_led(playing);
 
   if (!play_error_.empty()) {
-    ImGui::TextColored(ImVec4(0.9f, 0.35f, 0.35f, 1.0f), "%s", play_error_.c_str());
+    ImGui::Dummy(ImVec2(0.0f, 6.0f));
+    ImGui::TextColored(kColorError, "%s", play_error_.c_str());
   }
 
   ImGui::End();
+}
+
+// Lets a Finder drag-and-drop stand in for typing a full path -- GLFW hands
+// us the dropped paths directly, and ImGui's GLFW backend doesn't touch this
+// callback (it only hooks input/window callbacks), so installing our own
+// alongside it is safe.
+void drop_callback(GLFWwindow* window, int count, const char** paths) {
+  if (count <= 0) {
+    return;
+  }
+  // Only the first dropped file is used -- there's nowhere in this UI to
+  // queue more than one.
+  auto* app = static_cast<PocketApp*>(glfwGetWindowUserPointer(window));
+  app->load_dropped_file(paths[0]);
 }
 
 }  // namespace
@@ -251,11 +436,37 @@ int main() {
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
-  ImGui::StyleColorsDark();
+  apply_theme();
+
+  // San Francisco is macOS's own system UI font, loaded straight from disk
+  // rather than vendored via FetchContent -- this project only ever builds
+  // on macOS (see root README), so the path is as reliable as any dependency
+  // fetched from the network, and it avoids a second font license/binary
+  // living in the repo. The tradeoff: this specific path only exists on
+  // macOS, so it'd need to become a real vendored font (e.g. Inter, fetched
+  // the way GLFW/ImGui/RtMidi are) the day this stops being macOS-only.
+  // stb_truetype can't evaluate a variable font's weight axis, but it still
+  // renders the default (regular) master outlines fine -- confirmed by
+  // build, not by eye, since this environment has no display; check on a
+  // real run that text isn't rendering as tofu/missing glyphs.
+  // AddFontFromFileTTF() must run before the first NewFrame() call below,
+  // since that's when the font atlas texture gets built.
+  ImGuiIO& io = ImGui::GetIO();
+  constexpr float kBodyFontSize = 17.0f;
+  constexpr float kDisplayFontSize = 28.0f;
+  ImFont* body_font = io.Fonts->AddFontFromFileTTF("/System/Library/Fonts/SFNS.ttf", kBodyFontSize);
+  g_display_font =
+      io.Fonts->AddFontFromFileTTF("/System/Library/Fonts/SFNSMono.ttf", kDisplayFontSize);
+  if (body_font != nullptr) {
+    io.FontDefault = body_font;
+  }
+
   ImGui_ImplGlfw_InitForOpenGL(window, true);
   ImGui_ImplOpenGL3_Init(glsl_version);
 
   PocketApp app;
+  glfwSetWindowUserPointer(window, &app);
+  glfwSetDropCallback(window, drop_callback);
 
   while (!glfwWindowShouldClose(window)) {
     glfwPollEvents();
@@ -271,7 +482,7 @@ int main() {
     int display_h = 0;
     glfwGetFramebufferSize(window, &display_w, &display_h);
     glViewport(0, 0, display_w, display_h);
-    glClearColor(0.1f, 0.1f, 0.12f, 1.0f);
+    glClearColor(kColorBg.x, kColorBg.y, kColorBg.z, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
     ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
