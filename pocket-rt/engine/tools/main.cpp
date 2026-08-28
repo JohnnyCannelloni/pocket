@@ -14,6 +14,7 @@
 #include "pocket/error.hpp"
 #include "pocket/io.hpp"
 #include "pocket/player.hpp"
+#include "pocket/tempo.hpp"
 #include "pocket/wav.hpp"
 #include "pocket/wsola.hpp"
 
@@ -57,6 +58,17 @@ int main(int argc, char** argv) {
   auto buffer = load(args[1]);
   if (!buffer) {
     return 1;
+  }
+
+  // Detected from the untouched source, before any click track or speed
+  // change is mixed in. Print-only: this is a manual sanity check, not
+  // something the rest of the CLI acts on, and detection can be wrong (see
+  // pocket/tempo.hpp) -- a human comparing this against a song they know
+  // the real tempo of is the only real validation for it.
+  if (const auto bpm = pocket::detect_tempo_bpm(*buffer)) {
+    std::cout << "detected tempo: " << *bpm << " BPM (estimate, verify by ear)\n";
+  } else {
+    std::cout << "detected tempo: none (buffer too short or no clear rhythmic pulse)\n";
   }
 
   if (args.size() >= 3) {

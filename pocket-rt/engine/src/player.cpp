@@ -89,8 +89,21 @@ Player& Player::operator=(Player&& other) noexcept {
 
 void Player::start() { ma_device_start(&impl_->device); }
 
+void Player::pause() { ma_device_stop(&impl_->device); }
+
+// Same primitive as start(): ma_device_start on an already-stopped device
+// resumes exactly where it left off, because nothing about stopping the
+// device touches the cursor (see Impl::data_callback above).
+void Player::resume() { ma_device_start(&impl_->device); }
+
+void Player::restart() { impl_->cursor.store(0, std::memory_order_relaxed); }
+
 bool Player::finished() const noexcept {
   return impl_->cursor.load(std::memory_order_relaxed) >= impl_->buffer->frame_count();
+}
+
+std::size_t Player::position_frames() const noexcept {
+  return impl_->cursor.load(std::memory_order_relaxed);
 }
 
 }  // namespace pocket

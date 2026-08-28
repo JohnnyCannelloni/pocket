@@ -1,5 +1,5 @@
 # pocket_engine -- audio I/O, WAV parsing, and DSP (resampling, click track,
-# WSOLA). MIDI input and timing analysis land here too.
+# WSOLA, tempo detection). MIDI input and timing analysis land here too.
 # No UI code lives in this directory, and nothing in here includes anything
 # from ui/ -- the boundary runs the other way, see include/pocket/*.hpp.
 
@@ -50,6 +50,7 @@ add_library(pocket_engine STATIC
   src/click_track.cpp
   src/resample.cpp
   src/wsola.cpp
+  src/tempo.cpp
   src/midi_message.cpp
   src/midi_input.cpp)
 
@@ -107,6 +108,7 @@ add_executable(pocket_engine_tests
   tests/test_click_track.cpp
   tests/test_resample.cpp
   tests/test_wsola.cpp
+  tests/test_tempo.cpp
   tests/test_midi_message.cpp)
 target_link_libraries(pocket_engine_tests PRIVATE pocket_engine pocket_flags Catch2::Catch2WithMain)
 
