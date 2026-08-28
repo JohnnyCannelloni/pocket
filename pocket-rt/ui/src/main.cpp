@@ -120,25 +120,56 @@ std::string format_duration(double seconds) {
   return text;
 }
 
-// A small round transport LED, the way a tape deck or mixer shows "playing"
-// rather than a generic progress bar -- there's no real position to show
-// (see the Player gap noted below), so this is deliberately indeterminate.
-void draw_transport_led(bool playing) {
+// A small round transport LED, the way a tape deck or mixer shows transport
+// state rather than a generic status pill. Four states: never played /
+// reloaded (off, "Stopped"), ran off the end of processed_buffer_ but the
+// Player wasn't torn down (off, "Finished" -- see the has_active_session()
+// comment for why that's a distinct state from Stopped), paused (steady
+// amber), and actually playing (pulsing green). Pairs with the progress bar
+// below once a Player exists: this is state, that is position.
+void draw_transport_led(bool has_player, bool session_active, bool paused) {
   const float radius = 5.0f;
   const ImVec2 top_left = ImGui::GetCursorScreenPos();
   const ImVec2 center(top_left.x + radius, top_left.y + ImGui::GetFrameHeight() * 0.5f);
 
-  ImVec4 color = playing ? kColorLedOn : kColorLedOff;
-  if (playing) {
+  ImVec4 color = kColorLedOff;
+  const char* label = "Stopped";
+  if (session_active && paused) {
+    color = kColorAccent;
+    label = "Paused";
+  } else if (session_active) {
+    color = kColorLedOn;
     // Slow pulse so the LED doesn't just look like a static dot -- makes
     // clear something is actively happening without claiming to measure it.
     color.w = 0.55f + 0.45f * static_cast<float>(0.5 + 0.5 * std::sin(ImGui::GetTime() * 4.0));
+    label = "Playing";
+  } else if (has_player) {
+    label = "Finished";
   }
   ImGui::GetWindowDrawList()->AddCircleFilled(center, radius, ImGui::ColorConvertFloat4ToU32(color));
 
   ImGui::Dummy(ImVec2(radius * 2.0f + 6.0f, ImGui::GetFrameHeight()));
   ImGui::SameLine();
-  ImGui::TextUnformatted(playing ? "Playing" : "Stopped");
+  ImGui::TextUnformatted(label);
+}
+
+// A slim horizontal progress bar, custom-drawn like the LED above rather
+// than ImGui::ProgressBar's stock green-on-gray look. fraction is expected
+// pre-clamped to [0, 1].
+void draw_progress_bar(float fraction) {
+  const float height = 6.0f;
+  const float width = ImGui::GetContentRegionAvail().x;
+  const ImVec2 top_left = ImGui::GetCursorScreenPos();
+  const ImVec2 bottom_right(top_left.x + width, top_left.y + height);
+
+  ImDrawList* draw_list = ImGui::GetWindowDrawList();
+  draw_list->AddRectFilled(top_left, bottom_right, ImGui::GetColorU32(kColorFrame), height * 0.5f);
+  if (fraction > 0.0f) {
+    const ImVec2 fill_bottom_right(top_left.x + width * fraction, bottom_right.y);
+    draw_list->AddRectFilled(top_left, fill_bottom_right, ImGui::GetColorU32(kColorAccent),
+                              height * 0.5f);
+  }
+  ImGui::Dummy(ImVec2(width, height));
 }
 
 // A small caps label with an accent tick, in place of ImGui::SeparatorText,
@@ -188,7 +219,7 @@ class PocketApp {
   void load_dropped_file(const char* path);
 
  private:
-  bool is_playing() const;
+  bool has_active_session() const;
   void load();
   void play();
 
@@ -203,17 +234,26 @@ class PocketApp {
 
   std::optional<pocket::AudioBuffer> processed_buffer_;
   std::optional<pocket::Player> player_;
+  // Player has no getter for "is the device currently running" -- pause()
+  // and resume() are fire-and-forget on ma_device, so the UI has to track
+  // which one it last called itself.
+  bool paused_ = false;
   std::string play_error_;
 };
 
-// Player::finished() is safe to poll from any thread (see player.hpp) --
-// this is the only playback state the engine currently exposes.
-bool PocketApp::is_playing() const {
+// True from the moment Play succeeds until playback runs off the end of
+// processed_buffer_ (finished()) or the Player is torn down by load()/play().
+// Deliberately not "currently producing audio": it stays true while paused,
+// because Metronome/BPM/Speed and the loaded file are baked into
+// processed_buffer_, and a paused Player still points into it (see load()'s
+// and play()'s teardown-before-touch ordering) just as much as a playing
+// one does -- so the same lock has to cover both.
+bool PocketApp::has_active_session() const {
   return player_.has_value() && !player_->finished();
 }
 
 void PocketApp::load_dropped_file(const char* path) {
-  if (is_playing()) {
+  if (has_active_session()) {
     return;
   }
   std::snprintf(path_buf_, sizeof(path_buf_), "%s", path);
@@ -254,6 +294,7 @@ void PocketApp::play() {
   // Same lifetime concern as load(): kill the old Player before replacing
   // the buffer it points into.
   player_.reset();
+  paused_ = false;
 
   pocket::AudioBuffer buffer = *loaded_buffer_;
   if (click_track_enabled_) {
@@ -286,7 +327,7 @@ void PocketApp::draw() {
                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                     ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
 
-  const bool playing = is_playing();
+  const bool session_active = has_active_session();
 
   if (g_display_font != nullptr) {
     ImGui::PushFont(g_display_font);
@@ -305,7 +346,7 @@ void PocketApp::draw() {
 
   draw_section_label("SOURCE");
   begin_card("##source_card");
-  ImGui::BeginDisabled(playing);
+  ImGui::BeginDisabled(session_active);
   ImGui::SetNextItemWidth(-(kButtonSize.x + 20.0f));
   const bool enter_pressed =
       ImGui::InputTextWithHint("##path", "path to .wav file, or drop one here", path_buf_,
@@ -313,7 +354,7 @@ void PocketApp::draw() {
   ImGui::SameLine();
   const bool load_pressed = ImGui::Button("Load", kButtonSize);
   ImGui::EndDisabled();
-  if (!playing && (enter_pressed || load_pressed)) {
+  if (!session_active && (enter_pressed || load_pressed)) {
     load();
   }
 
@@ -344,7 +385,7 @@ void PocketApp::draw() {
 
   draw_section_label("PLAYBACK");
   begin_card("##playback_card");
-  ImGui::BeginDisabled(playing || !loaded_buffer_);
+  ImGui::BeginDisabled(session_active || !loaded_buffer_);
 
   ImGui::Checkbox("Metronome", &click_track_enabled_);
   ImGui::SameLine();
@@ -363,7 +404,7 @@ void PocketApp::draw() {
   ImGui::Separator();
   ImGui::Dummy(ImVec2(0.0f, 12.0f));
 
-  ImGui::BeginDisabled(playing || !loaded_buffer_);
+  ImGui::BeginDisabled(session_active || !loaded_buffer_);
   ImGui::PushStyleColor(ImGuiCol_Button, kColorAccent);
   ImGui::PushStyleColor(ImGuiCol_ButtonHovered, kColorAccentHover);
   ImGui::PushStyleColor(ImGuiCol_ButtonActive, kColorAccentActive);
@@ -375,18 +416,59 @@ void PocketApp::draw() {
     play();
   }
 
+  // One toggle rather than separate always-visible Pause/Resume buttons --
+  // only one of the two actions is ever valid at a time, so swapping the
+  // label in place reads clearer than graying out whichever doesn't apply.
   ImGui::SameLine();
-  ImGui::BeginDisabled(true);
-  ImGui::Button("Pause", kButtonSize);
+  ImGui::BeginDisabled(!session_active);
+  const bool pause_resume_pressed = ImGui::Button(paused_ ? "Resume" : "Pause", kButtonSize);
   ImGui::EndDisabled();
-  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-    // Known engine gap -- see the summary handed back with this change:
-    // Player has no pause()/resume(), only create/start/finished.
-    ImGui::SetTooltip("Not supported yet -- Player has no pause/resume.");
+  if (pause_resume_pressed) {
+    if (paused_) {
+      player_->resume();
+    } else {
+      player_->pause();
+    }
+    paused_ = !paused_;
+  }
+
+  // Restart is a separate action from the pause/resume toggle: it's valid
+  // both mid-playback (loop the passage without waiting for it to end) and
+  // while paused (rewind so the next Resume starts over). It only rewinds
+  // the cursor -- see Player::restart() -- so it never needs to touch
+  // paused_ or the device's running state itself.
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!session_active);
+  const bool restart_pressed = ImGui::Button("Restart", kButtonSize);
+  ImGui::EndDisabled();
+  if (restart_pressed) {
+    player_->restart();
   }
 
   ImGui::SameLine(0.0f, 24.0f);
-  draw_transport_led(playing);
+  draw_transport_led(player_.has_value(), session_active, paused_);
+
+  // processed_buffer_ and player_ are always constructed and torn down
+  // together (see load() and play()), so a Player implies a known frame
+  // count and sample rate to measure position_frames() against. Measured
+  // against processed_buffer_, not the source file's duration_seconds_ --
+  // wsola_stretch and add_click_track can both change frame_count relative
+  // to the loaded file, so the source duration would drift out of sync with
+  // what's actually queued up for playback whenever Speed != 1x.
+  if (player_) {
+    const std::size_t total_frames = processed_buffer_->frame_count();
+    const double sample_rate = static_cast<double>(processed_buffer_->sample_rate());
+    const double elapsed_seconds = static_cast<double>(player_->position_frames()) / sample_rate;
+    const double total_seconds = static_cast<double>(total_frames) / sample_rate;
+    const float fraction = total_frames > 0 ? static_cast<float>(elapsed_seconds / total_seconds)
+                                             : 0.0f;
+
+    ImGui::Dummy(ImVec2(0.0f, 10.0f));
+    draw_progress_bar(fraction);
+    ImGui::Spacing();
+    ImGui::TextColored(kColorTextMuted, "%s / %s", format_duration(elapsed_seconds).c_str(),
+                        format_duration(total_seconds).c_str());
+  }
 
   if (!play_error_.empty()) {
     ImGui::Dummy(ImVec2(0.0f, 6.0f));
