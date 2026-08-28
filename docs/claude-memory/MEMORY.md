@@ -1,2 +1,2 @@
-- [Pocket project](pocket-project.md) — real-time music trainer + wavtool warm-up CLI; stack, structure (engine/ui split), and current status
+- [Pocket project](pocket-project.md) — real-time music trainer; engine/ui split, multi-agent dispatch workflow, current status
 - [Pocket working agreement](pocket-working-agreement.md) — short cycles, explain-then-code, quiz after each increment, keep it simple

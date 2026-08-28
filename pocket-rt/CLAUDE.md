@@ -14,5 +14,3 @@ If a UI feature needs an engine capability that doesn't exist yet, that's a chan
 ## Shared files
 
 `CMakeLists.txt`, `.gitignore`, and this file sit outside both directories and belong to neither agent alone. `CMakeLists.txt` holds only build-wide settings (compiler flags, sanitizers) and the two `add_subdirectory()` calls -- edit it only for changes that genuinely affect both sides.
-
-wavtool (the sibling project, one level up) is unrelated and frozen; neither agent needs to touch it.
