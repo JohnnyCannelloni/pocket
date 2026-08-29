@@ -59,6 +59,12 @@ constexpr ImVec4 kColorError(0.878f, 0.478f, 0.431f, 1.00f);
 constexpr ImVec2 kButtonSize(112.0f, 0.0f);
 constexpr float kCardGap = 18.0f;
 
+// Bucket count for the waveform peaks display -- enough to look like a real
+// waveform at typical window widths without redrawing thousands of lines a
+// frame; see compute_waveform_peaks().
+constexpr std::size_t kWaveformBucketCount = 600;
+constexpr float kWaveformHeight = 96.0f;
+
 // Set once in main() after the font atlas is built -- see the font-loading
 // comment there. Left null (falling back to the default font) if the file
 // couldn't be loaded, so a missing font never turns into a crash.
@@ -120,6 +126,43 @@ std::string format_duration(double seconds) {
   return text;
 }
 
+// Reduces a (possibly multi-million-sample) buffer down to bucket_count
+// min/max pairs for waveform display. Channels are averaged per-sample first
+// -- same idea as the onset envelope in tempo.cpp -- rather than picking a
+// single channel, so a signal panned hard to one side still shows up.
+// Buckets are frame_count / bucket_count wide, with the remainder folded
+// into the last bucket; a bucket with no frames in it (buffer shorter than
+// bucket_count) is left at {0, 0}, which just draws as a flat line there.
+std::vector<std::pair<float, float>> compute_waveform_peaks(const pocket::AudioBuffer& buffer,
+                                                              std::size_t bucket_count) {
+  std::vector<std::pair<float, float>> peaks(bucket_count, std::pair<float, float>(0.0f, 0.0f));
+
+  const auto channels = static_cast<std::size_t>(buffer.channel_count());
+  const std::size_t frame_count = buffer.frame_count();
+  if (channels == 0 || frame_count == 0 || bucket_count == 0) {
+    return peaks;
+  }
+
+  const auto samples = buffer.samples();
+  for (std::size_t bucket = 0; bucket < bucket_count; ++bucket) {
+    const std::size_t start = bucket * frame_count / bucket_count;
+    const std::size_t end = (bucket + 1) * frame_count / bucket_count;
+    float min_value = 0.0f;
+    float max_value = 0.0f;
+    for (std::size_t frame = start; frame < end; ++frame) {
+      float sum = 0.0f;
+      for (std::size_t ch = 0; ch < channels; ++ch) {
+        sum += samples[frame * channels + ch];
+      }
+      const float average = sum / static_cast<float>(channels);
+      min_value = std::min(min_value, average);
+      max_value = std::max(max_value, average);
+    }
+    peaks[bucket] = {min_value, max_value};
+  }
+  return peaks;
+}
+
 // A small round transport LED, the way a tape deck or mixer shows transport
 // state rather than a generic status pill. Four states: never played /
 // reloaded (off, "Stopped"), ran off the end of processed_buffer_ but the
@@ -170,6 +213,70 @@ void draw_progress_bar(float fraction) {
                               height * 0.5f);
   }
   ImGui::Dummy(ImVec2(width, height));
+}
+
+// Draws the cached peaks as a vertical line per bucket (min to max), custom
+// drawn like the progress bar and LED above, and handles click-drag segment
+// selection directly on top of it: mouse-down starts a selection at that
+// x-position, dragging updates the end, mouse-up leaves it as the final
+// range. Selection is written back as frame indices, not pixel coordinates,
+// so it's stable across resizes -- the pixel<->frame mapping here is only
+// ever recomputed from the current width, never stored.
+void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_t frame_count,
+                    std::optional<std::size_t>& selection_start_frame,
+                    std::optional<std::size_t>& selection_end_frame) {
+  const float width = ImGui::GetContentRegionAvail().x;
+  const ImVec2 top_left = ImGui::GetCursorScreenPos();
+  const ImVec2 bottom_right(top_left.x + width, top_left.y + kWaveformHeight);
+  const float mid_y = top_left.y + kWaveformHeight * 0.5f;
+
+  ImDrawList* draw_list = ImGui::GetWindowDrawList();
+  draw_list->AddRectFilled(top_left, bottom_right, ImGui::GetColorU32(kColorFrame));
+
+  if (!peaks.empty() && width > 0.0f) {
+    const float bucket_width = width / static_cast<float>(peaks.size());
+    const ImU32 line_color = ImGui::GetColorU32(kColorTextMuted);
+    for (std::size_t i = 0; i < peaks.size(); ++i) {
+      const float x = top_left.x + (static_cast<float>(i) + 0.5f) * bucket_width;
+      const auto [min_value, max_value] = peaks[i];
+      // Amplitude is [-1, 1]; flip sign mapping to screen Y since screen Y
+      // grows downward while positive amplitude should draw upward.
+      const float y_top = mid_y - max_value * kWaveformHeight * 0.5f;
+      const float y_bottom = mid_y - min_value * kWaveformHeight * 0.5f;
+      draw_list->AddLine(ImVec2(x, y_top), ImVec2(x, y_bottom), line_color);
+    }
+  }
+
+  // An invisible button gives hover/active/drag tracking over the region
+  // the waveform was just drawn into, without ImGui rendering anything of
+  // its own on top of it.
+  ImGui::InvisibleButton("##waveform", ImVec2(width, kWaveformHeight));
+
+  const auto x_to_frame = [&](float x) -> std::size_t {
+    const float t = std::clamp((x - top_left.x) / width, 0.0f, 1.0f);
+    return static_cast<std::size_t>(t * static_cast<float>(frame_count));
+  };
+
+  if (ImGui::IsItemActivated()) {
+    const std::size_t frame = x_to_frame(ImGui::GetMousePos().x);
+    selection_start_frame = frame;
+    selection_end_frame = frame;
+  } else if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+    selection_end_frame = x_to_frame(ImGui::GetMousePos().x);
+  }
+
+  if (selection_start_frame && selection_end_frame && frame_count > 0 && width > 0.0f) {
+    const std::size_t lo = std::min(*selection_start_frame, *selection_end_frame);
+    const std::size_t hi = std::max(*selection_start_frame, *selection_end_frame);
+    const float x_lo =
+        top_left.x + width * (static_cast<float>(lo) / static_cast<float>(frame_count));
+    const float x_hi =
+        top_left.x + width * (static_cast<float>(hi) / static_cast<float>(frame_count));
+    ImVec4 highlight = kColorAccent;
+    highlight.w = 0.28f;
+    draw_list->AddRectFilled(ImVec2(x_lo, top_left.y), ImVec2(x_hi, bottom_right.y),
+                              ImGui::GetColorU32(highlight));
+  }
 }
 
 // A small caps label with an accent tick, in place of ImGui::SeparatorText,
@@ -228,6 +335,22 @@ class PocketApp {
   std::optional<pocket::AudioBuffer> loaded_buffer_;
   double duration_seconds_ = 0.0;
 
+  // Computed once per successful load() from loaded_buffer_ -- the
+  // original, unedited source -- not processed_buffer_, which has the
+  // click track and speed already baked in and would shift the waveform's
+  // timeline meaning every time playback settings change. See
+  // compute_waveform_peaks(); never recomputed per frame.
+  std::vector<std::pair<float, float>> waveform_peaks_;
+  // The current click-drag segment selection, in frame indices against
+  // loaded_buffer_ -- not pixel coordinates, so it stays valid across
+  // window resizes. Both set together on mouse-down and nullopt until then;
+  // see draw_waveform().
+  std::optional<std::size_t> selection_start_frame_;
+  std::optional<std::size_t> selection_end_frame_;
+  // Independent from the global speed_ below -- applies only to the
+  // selected segment, once trim/concat exist to act on it.
+  float segment_speed_ = 1.0f;
+
   bool click_track_enabled_ = false;
   // Set by load() from detect_tempo_bpm(). nullopt whenever the source has
   // no clear rhythmic pulse (too short, ambient, rubato, ...) -- see
@@ -278,12 +401,18 @@ void PocketApp::load() {
   if (!bytes.ok()) {
     load_error_ = pocket::to_string(bytes.error());
     loaded_buffer_.reset();
+    waveform_peaks_.clear();
+    selection_start_frame_.reset();
+    selection_end_frame_.reset();
     return;
   }
   auto audio = pocket::parse_audio_file(bytes.value(), path_buf_);
   if (!audio.ok()) {
     load_error_ = pocket::to_string(audio.error());
     loaded_buffer_.reset();
+    waveform_peaks_.clear();
+    selection_start_frame_.reset();
+    selection_end_frame_.reset();
     return;
   }
 
@@ -291,6 +420,16 @@ void PocketApp::load() {
   duration_seconds_ =
       static_cast<double>(loaded_buffer_->frame_count()) / loaded_buffer_->sample_rate();
   load_error_.clear();
+
+  // Peaks are computed once here, against the freshly loaded source, and
+  // cached for every subsequent frame's draw() -- see waveform_peaks_'s
+  // declaration comment for why it's loaded_buffer_ and not
+  // processed_buffer_. A new file also clears any selection left over from
+  // the previous one, since frame indices from one buffer are meaningless
+  // against another.
+  waveform_peaks_ = compute_waveform_peaks(*loaded_buffer_, kWaveformBucketCount);
+  selection_start_frame_.reset();
+  selection_end_frame_.reset();
 
   detected_bpm_ = pocket::detect_tempo_bpm(*loaded_buffer_);
   if (detected_bpm_) {
@@ -408,6 +547,47 @@ void PocketApp::draw() {
       // Detection was attempted and came back empty -- say so rather than
       // just omitting the field, so it doesn't read as "not implemented".
       ImGui::TextColored(kColorTextMuted, "tempo: unknown");
+    }
+  } else {
+    ImGui::TextColored(kColorTextMuted, "No file loaded");
+  }
+  end_card();
+
+  ImGui::Dummy(ImVec2(0.0f, kCardGap));
+
+  draw_section_label("WAVEFORM");
+  begin_card("##waveform_card");
+  if (loaded_buffer_) {
+    draw_waveform(waveform_peaks_, loaded_buffer_->frame_count(), selection_start_frame_,
+                  selection_end_frame_);
+
+    if (selection_start_frame_ && selection_end_frame_) {
+      const std::size_t lo = std::min(*selection_start_frame_, *selection_end_frame_);
+      const std::size_t hi = std::max(*selection_start_frame_, *selection_end_frame_);
+      // An empty range (a click with no drag) isn't a selection yet -- no
+      // point offering a speed control for zero frames.
+      if (hi > lo) {
+        const double sample_rate = static_cast<double>(loaded_buffer_->sample_rate());
+        ImGui::Spacing();
+        ImGui::TextColored(kColorTextMuted, "%s - %s selected",
+                            format_duration(static_cast<double>(lo) / sample_rate).c_str(),
+                            format_duration(static_cast<double>(hi) / sample_rate).c_str());
+
+        ImGui::SetNextItemWidth(180.0f);
+        ImGui::SliderFloat("Segment Speed", &segment_speed_, kMinSpeed, kMaxSpeed, "%.2fx");
+
+        ImGui::SameLine(0.0f, 20.0f);
+        ImGui::BeginDisabled(true);
+        ImGui::Button("Apply", kButtonSize);
+        ImGui::EndDisabled();
+        // Deliberately inert: trim/concat don't exist in the engine's public
+        // API yet, so there's nothing for this button to call. Once they
+        // land, this becomes a real crop-and-restretch of the selection --
+        // not something to improvise here in the meantime.
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+          ImGui::SetTooltip("Coming soon -- needs trim/concat support in the engine");
+        }
+      }
     }
   } else {
     ImGui::TextColored(kColorTextMuted, "No file loaded");
