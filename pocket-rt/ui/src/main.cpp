@@ -56,6 +56,11 @@ constexpr ImVec4 kColorOnAccent(0.129f, 0.086f, 0.020f, 1.00f);  // text on an a
 constexpr ImVec4 kColorLedOn(0.357f, 0.788f, 0.486f, 1.00f);
 constexpr ImVec4 kColorLedOff(0.322f, 0.337f, 0.365f, 1.00f);
 constexpr ImVec4 kColorError(0.878f, 0.478f, 0.431f, 1.00f);
+// A cool ice-white for the waveform playhead -- distinct from both the
+// muted waveform line and the warm amber selection highlight, and
+// deliberately not the transport LED's green so "this is live position on
+// the timeline" doesn't get conflated with "the device is producing audio".
+constexpr ImVec4 kColorPlayhead(0.780f, 0.867f, 0.912f, 1.00f);
 
 constexpr ImVec2 kButtonSize(112.0f, 0.0f);
 constexpr float kCardGap = 18.0f;
@@ -169,8 +174,8 @@ std::vector<std::pair<float, float>> compute_waveform_peaks(const pocket::AudioB
 // reloaded (off, "Stopped"), ran off the end of processed_buffer_ but the
 // Player wasn't torn down (off, "Finished" -- see the has_active_session()
 // comment for why that's a distinct state from Stopped), paused (steady
-// amber), and actually playing (pulsing green). Pairs with the progress bar
-// below once a Player exists: this is state, that is position.
+// amber), and actually playing (pulsing green). Pairs with the waveform's
+// playhead once a Player exists: this is state, that is position.
 void draw_transport_led(bool has_player, bool session_active, bool paused) {
   const float radius = 5.0f;
   const ImVec2 top_left = ImGui::GetCursorScreenPos();
@@ -197,35 +202,23 @@ void draw_transport_led(bool has_player, bool session_active, bool paused) {
   ImGui::TextUnformatted(label);
 }
 
-// A slim horizontal progress bar, custom-drawn like the LED above rather
-// than ImGui::ProgressBar's stock green-on-gray look. fraction is expected
-// pre-clamped to [0, 1].
-void draw_progress_bar(float fraction) {
-  const float height = 6.0f;
-  const float width = ImGui::GetContentRegionAvail().x;
-  const ImVec2 top_left = ImGui::GetCursorScreenPos();
-  const ImVec2 bottom_right(top_left.x + width, top_left.y + height);
-
-  ImDrawList* draw_list = ImGui::GetWindowDrawList();
-  draw_list->AddRectFilled(top_left, bottom_right, ImGui::GetColorU32(kColorFrame), height * 0.5f);
-  if (fraction > 0.0f) {
-    const ImVec2 fill_bottom_right(top_left.x + width * fraction, bottom_right.y);
-    draw_list->AddRectFilled(top_left, fill_bottom_right, ImGui::GetColorU32(kColorAccent),
-                              height * 0.5f);
-  }
-  ImGui::Dummy(ImVec2(width, height));
-}
-
 // Draws the cached peaks as a vertical line per bucket (min to max), custom
-// drawn like the progress bar and LED above, and handles click-drag segment
-// selection directly on top of it: mouse-down starts a selection at that
-// x-position, dragging updates the end, mouse-up leaves it as the final
-// range. Selection is written back as frame indices, not pixel coordinates,
-// so it's stable across resizes -- the pixel<->frame mapping here is only
-// ever recomputed from the current width, never stored.
+// drawn like the LED above, plus the segment selection highlight and the
+// playback playhead. The waveform's *drawing* -- bars, selection highlight,
+// playhead -- always renders at full visibility; only the click-drag
+// gesture that sets the selection is gated by session_active, so playback
+// position stays legible even while editing controls are locked out (a
+// dimmed everything-including-the-marker view would be exactly wrong at the
+// moment you most want to see where playback is). Selection is written back
+// as frame indices, not pixel coordinates, so it's stable across resizes --
+// the pixel<->frame mapping here is only ever recomputed from the current
+// width, never stored. playhead_fraction is a proportion through the song
+// in [0, 1], not a frame index against frame_count -- see the call site for
+// why.
 void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_t frame_count,
                     std::optional<std::size_t>& selection_start_frame,
-                    std::optional<std::size_t>& selection_end_frame) {
+                    std::optional<std::size_t>& selection_end_frame, bool session_active,
+                    std::optional<float> playhead_fraction) {
   const float width = ImGui::GetContentRegionAvail().x;
   const ImVec2 top_left = ImGui::GetCursorScreenPos();
   const ImVec2 bottom_right(top_left.x + width, top_left.y + kWaveformHeight);
@@ -250,7 +243,10 @@ void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_
 
   // An invisible button gives hover/active/drag tracking over the region
   // the waveform was just drawn into, without ImGui rendering anything of
-  // its own on top of it.
+  // its own on top of it. Disabled while a session is active so a click
+  // mid-playback can't start a new selection -- it still occupies the same
+  // layout space either way, so nothing above shifts.
+  ImGui::BeginDisabled(session_active);
   ImGui::InvisibleButton("##waveform", ImVec2(width, kWaveformHeight));
 
   const auto x_to_frame = [&](float x) -> std::size_t {
@@ -265,6 +261,7 @@ void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_
   } else if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
     selection_end_frame = x_to_frame(ImGui::GetMousePos().x);
   }
+  ImGui::EndDisabled();
 
   if (selection_start_frame && selection_end_frame && frame_count > 0 && width > 0.0f) {
     const std::size_t lo = std::min(*selection_start_frame, *selection_end_frame);
@@ -277,6 +274,15 @@ void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_
     highlight.w = 0.28f;
     draw_list->AddRectFilled(ImVec2(x_lo, top_left.y), ImVec2(x_hi, bottom_right.y),
                               ImGui::GetColorU32(highlight));
+  }
+
+  // Drawn last so it stays on top of the selection highlight rather than
+  // being tinted by it where the two overlap -- live position is the one
+  // thing on this surface that should always read clearly.
+  if (playhead_fraction.has_value() && width > 0.0f) {
+    const float x = top_left.x + width * std::clamp(*playhead_fraction, 0.0f, 1.0f);
+    draw_list->AddLine(ImVec2(x, top_left.y), ImVec2(x, bottom_right.y),
+                        ImGui::GetColorU32(kColorPlayhead), 2.0f);
   }
 }
 
@@ -596,14 +602,30 @@ void PocketApp::draw() {
   draw_section_label("WAVEFORM");
   begin_card("##waveform_card");
   if (loaded_buffer_) {
-    // Editing the source buffer mid-session wouldn't actually corrupt
-    // anything -- processed_buffer_ is already an independent copy made at
-    // play() time -- but it's inconsistent UX to allow it silently while
-    // every other settings control locks during playback. Gate the whole
-    // interactive surface (selection drag, speed, Apply) the same way.
-    ImGui::BeginDisabled(session_active);
+    // Player exists any time a session is active, paused, or finished but
+    // not yet reloaded (has_active_session()) -- draw a playhead in all of
+    // those states, not just while actively producing audio, so a paused
+    // position still shows where you are. Fraction computed exactly like
+    // the elapsed/total readout in the Playback section below: elapsed
+    // against processed_buffer_'s position and sample rate, total against
+    // its frame count. That's a *proportion* through the song, so it stays
+    // meaningful as an x-position across this waveform (which displays
+    // loaded_buffer_, a different buffer) even though Speed != 1x or
+    // Metronome changes processed_buffer_'s frame count relative to the
+    // source.
+    std::optional<float> playhead_fraction;
+    if (player_) {
+      const std::size_t total_frames = processed_buffer_->frame_count();
+      const double sample_rate = static_cast<double>(processed_buffer_->sample_rate());
+      const double elapsed_seconds = static_cast<double>(player_->position_frames()) / sample_rate;
+      const double total_seconds = static_cast<double>(total_frames) / sample_rate;
+      playhead_fraction = total_frames > 0
+                              ? static_cast<float>(elapsed_seconds / total_seconds)
+                              : 0.0f;
+    }
+
     draw_waveform(waveform_peaks_, loaded_buffer_->frame_count(), selection_start_frame_,
-                  selection_end_frame_);
+                  selection_end_frame_, session_active, playhead_fraction);
 
     if (selection_start_frame_ && selection_end_frame_) {
       const std::size_t lo = std::min(*selection_start_frame_, *selection_end_frame_);
@@ -617,6 +639,13 @@ void PocketApp::draw() {
                             format_duration(static_cast<double>(lo) / sample_rate).c_str(),
                             format_duration(static_cast<double>(hi) / sample_rate).c_str());
 
+        // Editing the source buffer mid-session wouldn't actually corrupt
+        // anything -- processed_buffer_ is already an independent copy made
+        // at play() time -- but it's inconsistent UX to allow it silently
+        // while every other settings control locks during playback. Gate
+        // segment speed and Apply the same way; the click-drag that sets
+        // lo/hi in the first place is gated inside draw_waveform() itself.
+        ImGui::BeginDisabled(session_active);
         ImGui::SetNextItemWidth(180.0f);
         ImGui::SliderFloat("Segment Speed", &segment_speed_, kMinSpeed, kMaxSpeed, "%.2fx");
 
@@ -624,9 +653,9 @@ void PocketApp::draw() {
         if (ImGui::Button("Apply", kButtonSize)) {
           apply_segment_edit(lo, hi);
         }
+        ImGui::EndDisabled();
       }
     }
-    ImGui::EndDisabled();
   } else {
     ImGui::TextColored(kColorTextMuted, "No file loaded");
   }
@@ -756,12 +785,11 @@ void PocketApp::draw() {
     const double sample_rate = static_cast<double>(processed_buffer_->sample_rate());
     const double elapsed_seconds = static_cast<double>(player_->position_frames()) / sample_rate;
     const double total_seconds = static_cast<double>(total_frames) / sample_rate;
-    const float fraction = total_frames > 0 ? static_cast<float>(elapsed_seconds / total_seconds)
-                                             : 0.0f;
 
+    // The visual position readout is the waveform's playhead now (see the
+    // WAVEFORM section above) -- this stays as the precise numeric
+    // complement to it.
     ImGui::Dummy(ImVec2(0.0f, 10.0f));
-    draw_progress_bar(fraction);
-    ImGui::Spacing();
     ImGui::TextColored(kColorTextMuted, "%s / %s", format_duration(elapsed_seconds).c_str(),
                         format_duration(total_seconds).c_str());
   }
