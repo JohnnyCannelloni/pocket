@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <optional>
@@ -20,6 +21,7 @@
 #include "pocket/error.hpp"
 #include "pocket/io.hpp"
 #include "pocket/player.hpp"
+#include "pocket/tempo.hpp"
 #include "pocket/wav.hpp"
 #include "pocket/wsola.hpp"
 
@@ -29,8 +31,6 @@ void glfw_error_callback(int error, const char* description) {
   std::fprintf(stderr, "GLFW error %d: %s\n", error, description);
 }
 
-constexpr float kMinBpm = 20.0f;
-constexpr float kMaxBpm = 300.0f;
 constexpr float kMinSpeed = 0.25f;
 constexpr float kMaxSpeed = 2.0f;
 
@@ -229,7 +229,13 @@ class PocketApp {
   double duration_seconds_ = 0.0;
 
   bool click_track_enabled_ = false;
-  float bpm_ = 120.0f;
+  // Set by load() from detect_tempo_bpm(). nullopt whenever the source has
+  // no clear rhythmic pulse (too short, ambient, rubato, ...) -- see
+  // tempo.hpp. Practice BPM has nothing to link against without it.
+  std::optional<double> detected_bpm_;
+  // detected_bpm_ * speed_, kept in sync with Speed both directions -- see
+  // the Practice BPM / Speed widgets in draw() for the propagation rule.
+  float practice_bpm_ = 120.0f;
   float speed_ = 1.0f;
 
   std::optional<pocket::AudioBuffer> processed_buffer_;
@@ -285,6 +291,17 @@ void PocketApp::load() {
   duration_seconds_ =
       static_cast<double>(loaded_buffer_->frame_count()) / loaded_buffer_->sample_rate();
   load_error_.clear();
+
+  detected_bpm_ = pocket::detect_tempo_bpm(*loaded_buffer_);
+  if (detected_bpm_) {
+    practice_bpm_ = static_cast<float>(*detected_bpm_ * speed_);
+  } else {
+    // Nothing to click along to without a source tempo -- see the Metronome
+    // checkbox in draw(), which is disabled in this state anyway, but a
+    // metronome left checked from a previous file would otherwise mix in a
+    // click at a stale, unrelated BPM.
+    click_track_enabled_ = false;
+  }
 }
 
 void PocketApp::play() {
@@ -298,7 +315,10 @@ void PocketApp::play() {
 
   pocket::AudioBuffer buffer = *loaded_buffer_;
   if (click_track_enabled_) {
-    buffer = pocket::add_click_track(buffer, bpm_);
+    // practice_bpm_ is the tempo the song is actually set to play at
+    // (detected_bpm_ * speed_) -- the checkbox is only enabled when
+    // detected_bpm_ has a value, so this is never a stale/unrelated number.
+    buffer = pocket::add_click_track(buffer, practice_bpm_);
   }
   // Click track before stretch, not after -- matches engine/tools/main.cpp.
   // Stretching the combined buffer keeps the click locked to tempo changes
@@ -376,6 +396,15 @@ void PocketApp::draw() {
     ImGui::AlignTextToFramePadding();
     ImGui::TextColored(kColorTextMuted, "%u Hz   %u ch", loaded_buffer_->sample_rate(),
                         loaded_buffer_->channel_count());
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (detected_bpm_) {
+      ImGui::TextColored(kColorTextMuted, "%.0f BPM", *detected_bpm_);
+    } else {
+      // Detection was attempted and came back empty -- say so rather than
+      // just omitting the field, so it doesn't read as "not implemented".
+      ImGui::TextColored(kColorTextMuted, "tempo: unknown");
+    }
   } else {
     ImGui::TextColored(kColorTextMuted, "No file loaded");
   }
@@ -387,15 +416,52 @@ void PocketApp::draw() {
   begin_card("##playback_card");
   ImGui::BeginDisabled(session_active || !loaded_buffer_);
 
+  // Metronome needs a target BPM to click along to, and practice_bpm_ only
+  // means anything once a source tempo was detected -- see load().
+  ImGui::BeginDisabled(!detected_bpm_.has_value());
   ImGui::Checkbox("Metronome", &click_track_enabled_);
-  ImGui::SameLine();
-  ImGui::BeginDisabled(!click_track_enabled_);
-  ImGui::SetNextItemWidth(100.0f);
-  ImGui::DragFloat("BPM", &bpm_, 1.0f, kMinBpm, kMaxBpm, "%.0f");
   ImGui::EndDisabled();
+  if (!detected_bpm_.has_value() && ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("No detected tempo to click along to");
+  }
+
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(100.0f);
+  if (detected_bpm_) {
+    // Practice BPM's own drag range mirrors what Speed can reach
+    // (kMinSpeed/kMaxSpeed), since the two are just two views of the same
+    // number: practice_bpm_ == *detected_bpm_ * speed_.
+    const float min_practice_bpm = static_cast<float>(*detected_bpm_ * kMinSpeed);
+    const float max_practice_bpm = static_cast<float>(*detected_bpm_ * kMaxSpeed);
+    if (ImGui::DragFloat("Practice BPM", &practice_bpm_, 1.0f, min_practice_bpm, max_practice_bpm,
+                          "%.0f")) {
+      // Only propagate from Practice BPM to Speed when this widget is the
+      // one the user just changed -- recomputing both directions every
+      // frame regardless of which one moved would fight the mouse mid-drag.
+      const float new_speed =
+          static_cast<float>(pocket::speed_for_target_bpm(*detected_bpm_, practice_bpm_));
+      speed_ = std::clamp(new_speed, kMinSpeed, kMaxSpeed);
+      // Reflect the clamp (if any) back so the two controls never disagree.
+      practice_bpm_ = static_cast<float>(*detected_bpm_ * speed_);
+    }
+  } else {
+    // No source tempo to link against -- plain disabled placeholder rather
+    // than a live control with nothing to drive it.
+    float unused = 0.0f;
+    ImGui::BeginDisabled(true);
+    ImGui::DragFloat("Practice BPM", &unused, 0.0f, 0.0f, 0.0f, "--");
+    ImGui::EndDisabled();
+    if (ImGui::IsItemHovered()) {
+      ImGui::SetTooltip("Couldn't detect a tempo for this file -- nothing to link Speed to");
+    }
+  }
 
   ImGui::SetNextItemWidth(180.0f);
-  ImGui::SliderFloat("Speed", &speed_, kMinSpeed, kMaxSpeed, "%.2fx");
+  if (ImGui::SliderFloat("Speed", &speed_, kMinSpeed, kMaxSpeed, "%.2fx") && detected_bpm_) {
+    // Same rule in the other direction: only propagate when Speed is the
+    // widget that just changed.
+    practice_bpm_ = static_cast<float>(*detected_bpm_ * speed_);
+  }
 
   ImGui::EndDisabled();
   end_card();
@@ -432,33 +498,23 @@ void PocketApp::draw() {
     paused_ = !paused_;
   }
 
-  // Restart is a separate action from the pause/resume toggle: it's valid
-  // both mid-playback (loop the passage without waiting for it to end) and
-  // while paused (rewind so the next Resume starts over). It only rewinds
-  // the cursor -- see Player::restart() -- so it never needs to touch
-  // paused_ or the device's running state itself.
+  // Restart is the only way to voluntarily end a session before
+  // processed_buffer_ plays out on its own -- it ends the session rather
+  // than rewinding the cursor (Player::restart() stays valid engine API,
+  // just unused here). Without this, has_active_session() (see its comment)
+  // never clears mid-playback or while paused -- pausing intentionally
+  // doesn't release it, since Metronome/Practice BPM/Speed are baked into
+  // processed_buffer_ rather than tracked live. Tearing player_ down here is
+  // the same call load()/play() already make before touching
+  // processed_buffer_, so it's equally safe whether Restart lands
+  // mid-playback or while paused, and it re-enables
+  // Load/Metronome/Practice BPM/Speed/Play immediately since they all gate
+  // on has_active_session().
   ImGui::SameLine();
   ImGui::BeginDisabled(!session_active);
   const bool restart_pressed = ImGui::Button("Restart", kButtonSize);
   ImGui::EndDisabled();
   if (restart_pressed) {
-    player_->restart();
-  }
-
-  // The only way to voluntarily end a session before processed_buffer_ plays
-  // out on its own. Without this, has_active_session() (see its comment)
-  // never clears mid-playback or while paused -- pausing intentionally
-  // doesn't release it, since Metronome/BPM/Speed are baked into
-  // processed_buffer_ rather than tracked live. Tearing player_ down here is
-  // the same call load()/play() already make before touching processed_buffer_,
-  // so it's equally safe whether Stop lands mid-playback or while paused, and
-  // it re-enables Load/Metronome/BPM/Speed/Play immediately since they all
-  // gate on has_active_session().
-  ImGui::SameLine();
-  ImGui::BeginDisabled(!session_active);
-  const bool stop_pressed = ImGui::Button("Stop", kButtonSize);
-  ImGui::EndDisabled();
-  if (stop_pressed) {
     player_.reset();
     paused_ = false;
   }
