@@ -18,6 +18,7 @@
 
 #include "pocket/audio_buffer.hpp"
 #include "pocket/audio_file.hpp"
+#include "pocket/audio_ops.hpp"
 #include "pocket/click_track.hpp"
 #include "pocket/error.hpp"
 #include "pocket/io.hpp"
@@ -329,6 +330,7 @@ class PocketApp {
   bool has_active_session() const;
   void load();
   void play();
+  void apply_segment_edit(std::size_t lo, std::size_t hi);
 
   char path_buf_[512] = "";
   std::string load_error_;
@@ -482,6 +484,42 @@ void PocketApp::play() {
   player_->start();
 }
 
+// Destructively crops the [lo, hi) selection out of loaded_buffer_ and
+// re-stretches it to segment_speed_ -- no undo, no layered history in this
+// first version. The three-way trim/concat split (before, the re-stretched
+// segment, after) is the exact composition proven by the engine's own
+// trim/concat/wsola_stretch integration test.
+void PocketApp::apply_segment_edit(std::size_t lo, std::size_t hi) {
+  pocket::AudioBuffer segment = pocket::trim(*loaded_buffer_, lo, hi);
+  // Skip the stretch at unity, same as play() does for the global speed_ --
+  // no point running WSOLA for a no-op stretch.
+  if (std::abs(segment_speed_ - 1.0f) > 1e-4f) {
+    segment = pocket::wsola_stretch(segment, segment_speed_);
+  }
+  loaded_buffer_ = pocket::concat(
+      pocket::concat(pocket::trim(*loaded_buffer_, 0, lo), segment),
+      pocket::trim(*loaded_buffer_, hi, loaded_buffer_->frame_count()));
+
+  duration_seconds_ =
+      static_cast<double>(loaded_buffer_->frame_count()) / loaded_buffer_->sample_rate();
+  waveform_peaks_ = compute_waveform_peaks(*loaded_buffer_, kWaveformBucketCount);
+
+  // The edit can shift the track's tempo characteristics -- re-detect rather
+  // than trust the pre-edit value. Same handling as load(): no source tempo
+  // means nothing to click along to.
+  detected_bpm_ = pocket::detect_tempo_bpm(*loaded_buffer_);
+  if (detected_bpm_) {
+    practice_bpm_ = static_cast<float>(*detected_bpm_ * speed_);
+  } else {
+    click_track_enabled_ = false;
+  }
+
+  // Frame indices from before the edit aren't meaningful against a buffer
+  // that may now be a different length.
+  selection_start_frame_.reset();
+  selection_end_frame_.reset();
+}
+
 void PocketApp::draw() {
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -558,6 +596,12 @@ void PocketApp::draw() {
   draw_section_label("WAVEFORM");
   begin_card("##waveform_card");
   if (loaded_buffer_) {
+    // Editing the source buffer mid-session wouldn't actually corrupt
+    // anything -- processed_buffer_ is already an independent copy made at
+    // play() time -- but it's inconsistent UX to allow it silently while
+    // every other settings control locks during playback. Gate the whole
+    // interactive surface (selection drag, speed, Apply) the same way.
+    ImGui::BeginDisabled(session_active);
     draw_waveform(waveform_peaks_, loaded_buffer_->frame_count(), selection_start_frame_,
                   selection_end_frame_);
 
@@ -577,18 +621,12 @@ void PocketApp::draw() {
         ImGui::SliderFloat("Segment Speed", &segment_speed_, kMinSpeed, kMaxSpeed, "%.2fx");
 
         ImGui::SameLine(0.0f, 20.0f);
-        ImGui::BeginDisabled(true);
-        ImGui::Button("Apply", kButtonSize);
-        ImGui::EndDisabled();
-        // Deliberately inert: trim/concat don't exist in the engine's public
-        // API yet, so there's nothing for this button to call. Once they
-        // land, this becomes a real crop-and-restretch of the selection --
-        // not something to improvise here in the meantime.
-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-          ImGui::SetTooltip("Coming soon -- needs trim/concat support in the engine");
+        if (ImGui::Button("Apply", kButtonSize)) {
+          apply_segment_edit(lo, hi);
         }
       }
     }
+    ImGui::EndDisabled();
   } else {
     ImGui::TextColored(kColorTextMuted, "No file loaded");
   }
