@@ -10,12 +10,12 @@
 #include <utility>
 
 #include "pocket/audio_buffer.hpp"
+#include "pocket/audio_file.hpp"
 #include "pocket/click_track.hpp"
 #include "pocket/error.hpp"
 #include "pocket/io.hpp"
 #include "pocket/player.hpp"
 #include "pocket/tempo.hpp"
-#include "pocket/wav.hpp"
 #include "pocket/wsola.hpp"
 
 namespace {
@@ -26,7 +26,7 @@ std::optional<pocket::AudioBuffer> load(std::string_view path) {
     std::cerr << "pocket-rt: " << path << ": " << pocket::to_string(bytes.error()) << '\n';
     return std::nullopt;
   }
-  auto audio = pocket::parse_wav(bytes.value());
+  auto audio = pocket::parse_audio_file(bytes.value(), path);
   if (!audio.ok()) {
     std::cerr << "pocket-rt: " << path << ": " << pocket::to_string(audio.error()) << '\n';
     return std::nullopt;
@@ -51,7 +51,7 @@ int main(int argc, char** argv) {
   const std::span<char*> args(argv, static_cast<std::size_t>(argc));
 
   if (args.size() < 2 || args.size() > 4) {
-    std::cerr << "usage: pocket-rt <file.wav> [bpm] [speed]\n";
+    std::cerr << "usage: pocket-rt <file.wav|file.mp3> [bpm] [speed]\n";
     return 2;
   }
 

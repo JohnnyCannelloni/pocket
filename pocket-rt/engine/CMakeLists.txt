@@ -36,6 +36,23 @@ FetchContent_Declare(rtmidi
 FetchContent_MakeAvailable(rtmidi)
 
 # ---------------------------------------------------------------------------
+# dr_mp3 -- single-header MP3 decoder, same author/family as miniaudio. Lives
+# in the dr_libs repo alongside dr_wav/dr_flac, which we don't want, and has
+# no release tags, so this pins the exact commit we vetted. Its own
+# CMakeLists.txt only builds internal tests/fuzzers (options default OFF) and
+# exposes no consumable target, so FetchContent_MakeAvailable would configure
+# it but leave nothing to link -- populate the source only and hand-roll an
+# INTERFACE target, same shape as ui/CMakeLists.txt's Dear ImGui integration.
+# ---------------------------------------------------------------------------
+FetchContent_Declare(dr_mp3
+  GIT_REPOSITORY https://github.com/mackron/dr_libs.git
+  GIT_TAG        b55a0d9a30b91ad8901f89ecf05f76a33186c185)
+FetchContent_Populate(dr_mp3)
+
+add_library(dr_mp3 INTERFACE)
+target_include_directories(dr_mp3 INTERFACE ${dr_mp3_SOURCE_DIR})
+
+# ---------------------------------------------------------------------------
 # pocket_engine -- the library. All real code lives here so the CLI and
 # tests share one implementation, and so ui/ links against exactly this.
 # ---------------------------------------------------------------------------
@@ -46,6 +63,8 @@ add_library(pocket_engine STATIC
   src/io.cpp
   src/audio_buffer.cpp
   src/wav.cpp
+  src/mp3.cpp
+  src/audio_file.cpp
   src/player.cpp
   src/click_track.cpp
   src/resample.cpp
@@ -66,13 +85,13 @@ target_include_directories(pocket_engine PUBLIC include)
 target_compile_features(pocket_engine PUBLIC cxx_std_20)
 
 # PRIVATE: our warnings are how *we* build, not a condition we impose on
-# anyone who links us. miniaudio and rtmidi are PRIVATE too -- both are
-# implementation details behind player.cpp/midi_input.cpp, never named in a
-# public pocket/ header, so nothing needs their include paths or symbols
-# except pocket_engine itself. CMake still adds them to the final
+# anyone who links us. miniaudio, rtmidi, and dr_mp3 are PRIVATE too -- all
+# are implementation details behind player.cpp/midi_input.cpp/mp3.cpp, never
+# named in a public pocket/ header, so nothing needs their include paths or
+# symbols except pocket_engine itself. CMake still adds them to the final
 # executables' link line automatically even though they're PRIVATE, because
 # pocket_engine is STATIC.
-target_link_libraries(pocket_engine PRIVATE pocket_flags miniaudio rtmidi)
+target_link_libraries(pocket_engine PRIVATE pocket_flags miniaudio rtmidi dr_mp3)
 
 # ---------------------------------------------------------------------------
 # A small CLI for exercising the engine directly (load/play/click/speed)
@@ -105,12 +124,21 @@ add_executable(pocket_engine_tests
   tests/test_io.cpp
   tests/test_audio_buffer.cpp
   tests/test_wav.cpp
+  tests/test_mp3.cpp
+  tests/test_audio_file.cpp
   tests/test_click_track.cpp
   tests/test_resample.cpp
   tests/test_wsola.cpp
   tests/test_tempo.cpp
   tests/test_midi_message.cpp)
 target_link_libraries(pocket_engine_tests PRIVATE pocket_engine pocket_flags Catch2::Catch2WithMain)
+
+# test_mp3.cpp needs a real, already-encoded MP3 on disk (unlike WAV, an MP3
+# can't be hand-built byte-by-byte in a test) -- this hands it an absolute
+# path to tests/fixtures/ so the test doesn't depend on ctest's working
+# directory.
+target_compile_definitions(pocket_engine_tests PRIVATE
+  POCKET_TEST_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures")
 
 # Catch ships a helper module in extras/. catch_discover_tests runs the test
 # binary at build time to enumerate its TEST_CASEs, so each one becomes its own

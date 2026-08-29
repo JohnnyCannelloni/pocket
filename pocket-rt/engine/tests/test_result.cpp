@@ -41,7 +41,6 @@ TEST_CASE("to_string covers every ParseError with a distinct message", "[error]"
         "missing 'fmt ' chunk");
   CHECK(std::string(pocket::to_string(ParseError::MissingDataChunk)) ==
         "missing 'data' chunk");
-  CHECK(std::string(pocket::to_string(ParseError::UnsupportedFormat)) ==
-        "unsupported format (only 16-bit PCM is supported)");
+  CHECK(std::string(pocket::to_string(ParseError::UnsupportedFormat)) == "unsupported format");
   CHECK(std::string(pocket::to_string(ParseError::TruncatedFile)) == "file is truncated");
 }

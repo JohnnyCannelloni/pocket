@@ -15,7 +15,7 @@ const char* to_string(ParseError error) noexcept {
     case ParseError::MissingDataChunk:
       return "missing 'data' chunk";
     case ParseError::UnsupportedFormat:
-      return "unsupported format (only 16-bit PCM is supported)";
+      return "unsupported format";
     case ParseError::TruncatedFile:
       return "file is truncated";
   }
