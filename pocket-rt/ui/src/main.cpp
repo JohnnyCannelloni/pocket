@@ -17,12 +17,12 @@
 #include <imgui_impl_opengl3.h>
 
 #include "pocket/audio_buffer.hpp"
+#include "pocket/audio_file.hpp"
 #include "pocket/click_track.hpp"
 #include "pocket/error.hpp"
 #include "pocket/io.hpp"
 #include "pocket/player.hpp"
 #include "pocket/tempo.hpp"
-#include "pocket/wav.hpp"
 #include "pocket/wsola.hpp"
 
 namespace {
@@ -280,7 +280,7 @@ void PocketApp::load() {
     loaded_buffer_.reset();
     return;
   }
-  auto audio = pocket::parse_wav(bytes.value());
+  auto audio = pocket::parse_audio_file(bytes.value(), path_buf_);
   if (!audio.ok()) {
     load_error_ = pocket::to_string(audio.error());
     loaded_buffer_.reset();
@@ -373,7 +373,7 @@ void PocketApp::draw() {
   ImGui::BeginDisabled(session_active);
   ImGui::SetNextItemWidth(-(kButtonSize.x + 20.0f));
   const bool enter_pressed =
-      ImGui::InputTextWithHint("##path", "path to .wav file, or drop one here", path_buf_,
+      ImGui::InputTextWithHint("##path", "path to .wav or .mp3 file, or drop one here", path_buf_,
                                 sizeof(path_buf_), ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
   const bool load_pressed = ImGui::Button("Load", kButtonSize);
