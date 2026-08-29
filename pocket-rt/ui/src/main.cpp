@@ -445,6 +445,24 @@ void PocketApp::draw() {
     player_->restart();
   }
 
+  // The only way to voluntarily end a session before processed_buffer_ plays
+  // out on its own. Without this, has_active_session() (see its comment)
+  // never clears mid-playback or while paused -- pausing intentionally
+  // doesn't release it, since Metronome/BPM/Speed are baked into
+  // processed_buffer_ rather than tracked live. Tearing player_ down here is
+  // the same call load()/play() already make before touching processed_buffer_,
+  // so it's equally safe whether Stop lands mid-playback or while paused, and
+  // it re-enables Load/Metronome/BPM/Speed/Play immediately since they all
+  // gate on has_active_session().
+  ImGui::SameLine();
+  ImGui::BeginDisabled(!session_active);
+  const bool stop_pressed = ImGui::Button("Stop", kButtonSize);
+  ImGui::EndDisabled();
+  if (stop_pressed) {
+    player_.reset();
+    paused_ = false;
+  }
+
   ImGui::SameLine(0.0f, 24.0f);
   draw_transport_led(player_.has_value(), session_active, paused_);
 
