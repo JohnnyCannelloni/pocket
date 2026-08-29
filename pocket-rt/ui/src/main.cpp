@@ -315,10 +315,14 @@ void PocketApp::play() {
 
   pocket::AudioBuffer buffer = *loaded_buffer_;
   if (click_track_enabled_) {
-    // practice_bpm_ is the tempo the song is actually set to play at
-    // (detected_bpm_ * speed_) -- the checkbox is only enabled when
-    // detected_bpm_ has a value, so this is never a stale/unrelated number.
-    buffer = pocket::add_click_track(buffer, practice_bpm_);
+    // Embed at detected_bpm_, not practice_bpm_: wsola_stretch below scales
+    // the timing of everything already in the buffer, clicks included, so a
+    // click embedded at the already speed-adjusted practice_bpm_ would get
+    // sped up a second time. Embedding at the pre-stretch tempo and letting
+    // the stretch carry it forward lands it at practice_bpm_ (==
+    // detected_bpm_ * speed_) in the final output. The checkbox is only
+    // enabled when detected_bpm_ has a value, so the dereference is safe.
+    buffer = pocket::add_click_track(buffer, *detected_bpm_);
   }
   // Click track before stretch, not after -- matches engine/tools/main.cpp.
   // Stretching the combined buffer keeps the click locked to tempo changes
