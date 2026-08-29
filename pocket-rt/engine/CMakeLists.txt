@@ -69,6 +69,7 @@ add_library(pocket_engine STATIC
   src/click_track.cpp
   src/resample.cpp
   src/wsola.cpp
+  src/audio_ops.cpp
   src/tempo.cpp
   src/midi_message.cpp
   src/midi_input.cpp)
@@ -129,6 +130,7 @@ add_executable(pocket_engine_tests
   tests/test_click_track.cpp
   tests/test_resample.cpp
   tests/test_wsola.cpp
+  tests/test_audio_ops.cpp
   tests/test_tempo.cpp
   tests/test_midi_message.cpp)
 target_link_libraries(pocket_engine_tests PRIVATE pocket_engine pocket_flags Catch2::Catch2WithMain)
