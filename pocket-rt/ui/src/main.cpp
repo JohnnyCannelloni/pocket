@@ -3,8 +3,10 @@
 #include <cmath>
 #include <cstdio>
 #include <optional>
+#include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 // macOS has deprecated the whole OpenGL API in favor of Metal since 10.14,
 // but it's still fully functional -- silence the warnings rather than
@@ -282,8 +284,10 @@ void draw_transport_led(bool has_player, bool session_active, bool paused) {
 // the pixel<->frame mapping here is only ever recomputed from the current
 // width, never stored. playhead_fraction is a proportion through the song
 // in [0, 1], not a frame index against frame_count -- see the call site for
-// why.
+// why. beat_seconds (from track_beats) are drawn as faint ticks so you can
+// see whether the detected beats sit on the transients.
 void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_t frame_count,
+                    double duration_seconds, std::span<const double> beat_seconds,
                     std::optional<std::size_t>& selection_start_frame,
                     std::optional<std::size_t>& selection_end_frame, bool session_active,
                     std::optional<float> playhead_fraction) {
@@ -306,6 +310,16 @@ void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_
       const float y_top = mid_y - max_value * kWaveformHeight * 0.5f;
       const float y_bottom = mid_y - min_value * kWaveformHeight * 0.5f;
       draw_list->AddLine(ImVec2(x, y_top), ImVec2(x, y_bottom), line_color);
+    }
+  }
+
+  if (duration_seconds > 0.0 && width > 0.0f) {
+    ImVec4 tick = kColorLedOn;
+    tick.w = 0.35f;
+    const ImU32 tick_color = ImGui::GetColorU32(tick);
+    for (const double beat : beat_seconds) {
+      const float x = top_left.x + width * static_cast<float>(beat / duration_seconds);
+      draw_list->AddLine(ImVec2(x, top_left.y), ImVec2(x, bottom_right.y), tick_color);
     }
   }
 
@@ -428,11 +442,12 @@ class PocketApp {
   float segment_speed_ = 1.0f;
 
   bool click_track_enabled_ = false;
-  // Set by load() from detect_tempo_bpm(). nullopt whenever the source has
-  // no clear rhythmic pulse (too short, ambient, rubato, ...) -- see
-  // tempo.hpp. Practice BPM has nothing to link against without it.
-  std::optional<double> detected_bpm_;
-  // detected_bpm_ * speed_, kept in sync with Speed both directions -- see
+  // Set by load() and apply_segment_edit() from track_beats(), against
+  // loaded_buffer_. nullopt whenever the source has no clear rhythmic pulse
+  // (too short, ambient, rubato, ...) -- see tempo.hpp. The metronome clicks
+  // on beat_seconds; Practice BPM links against bpm.
+  std::optional<pocket::BeatGrid> beat_grid_;
+  // beat_grid_->bpm * speed_, kept in sync with Speed both directions -- see
   // the Practice BPM / Speed widgets in draw() for the propagation rule.
   float practice_bpm_ = 120.0f;
   float speed_ = 1.0f;
@@ -517,9 +532,9 @@ void PocketApp::load() {
   selection_start_frame_.reset();
   selection_end_frame_.reset();
 
-  detected_bpm_ = pocket::detect_tempo_bpm(*loaded_buffer_);
-  if (detected_bpm_) {
-    practice_bpm_ = static_cast<float>(*detected_bpm_ * speed_);
+  beat_grid_ = pocket::track_beats(*loaded_buffer_);
+  if (beat_grid_) {
+    practice_bpm_ = static_cast<float>(beat_grid_->bpm * speed_);
   } else {
     // Nothing to click along to without a source tempo -- see the Metronome
     // checkbox in draw(), which is disabled in this state anyway, but a
@@ -539,21 +554,24 @@ void PocketApp::play() {
   paused_ = false;
 
   pocket::AudioBuffer buffer = *loaded_buffer_;
-  if (click_track_enabled_) {
-    // Embed at detected_bpm_, not practice_bpm_: wsola_stretch below scales
-    // the timing of everything already in the buffer, clicks included, so a
-    // click embedded at the already speed-adjusted practice_bpm_ would get
-    // sped up a second time. Embedding at the pre-stretch tempo and letting
-    // the stretch carry it forward lands it at practice_bpm_ (==
-    // detected_bpm_ * speed_) in the final output. The checkbox is only
-    // enabled when detected_bpm_ has a value, so the dereference is safe.
-    buffer = pocket::add_click_track(buffer, *detected_bpm_);
-  }
-  // Click track before stretch, not after -- matches engine/tools/main.cpp.
-  // Stretching the combined buffer keeps the click locked to tempo changes
-  // instead of drifting independently of the music.
+  // Unity speed skips WSOLA entirely, so the beat times below must then be
+  // used as-is -- dividing by a speed_ that's merely close to 1 would shift
+  // late beats by milliseconds.
+  double applied_speed = 1.0;
   if (std::abs(speed_ - 1.0f) > 1e-4f) {
-    buffer = pocket::wsola_stretch(buffer, speed_);
+    applied_speed = static_cast<double>(speed_);
+    buffer = pocket::wsola_stretch(buffer, applied_speed);
+  }
+  if (click_track_enabled_) {
+    // Clicks go in after the stretch, not before: WSOLA can repeat or skip a
+    // short click transient, and it maps time almost linearly (source t lands
+    // at t / speed), so each tracked beat can be placed directly. The
+    // checkbox is only enabled when beat_grid_ has a value.
+    std::vector<double> beats = beat_grid_->beat_seconds;
+    for (double& t : beats) {
+      t /= applied_speed;
+    }
+    buffer = pocket::add_click_track(buffer, beats);
   }
   processed_buffer_ = std::move(buffer);
 
@@ -591,9 +609,9 @@ void PocketApp::apply_segment_edit(std::size_t lo, std::size_t hi) {
   // The edit can shift the track's tempo characteristics -- re-detect rather
   // than trust the pre-edit value. Same handling as load(): no source tempo
   // means nothing to click along to.
-  detected_bpm_ = pocket::detect_tempo_bpm(*loaded_buffer_);
-  if (detected_bpm_) {
-    practice_bpm_ = static_cast<float>(*detected_bpm_ * speed_);
+  beat_grid_ = pocket::track_beats(*loaded_buffer_);
+  if (beat_grid_) {
+    practice_bpm_ = static_cast<float>(beat_grid_->bpm * speed_);
   } else {
     click_track_enabled_ = false;
   }
@@ -671,8 +689,8 @@ void PocketApp::draw() {
                         loaded_buffer_->channel_count());
     ImGui::SameLine();
     ImGui::AlignTextToFramePadding();
-    if (detected_bpm_) {
-      ImGui::TextColored(kColorTextMuted, "%.0f BPM", *detected_bpm_);
+    if (beat_grid_) {
+      ImGui::TextColored(kColorTextMuted, "%.1f BPM", beat_grid_->bpm);
     } else {
       // Detection was attempted and came back empty -- say so rather than
       // just omitting the field, so it doesn't read as "not implemented".
@@ -710,8 +728,11 @@ void PocketApp::draw() {
                               : 0.0f;
     }
 
-    draw_waveform(waveform_peaks_, loaded_buffer_->frame_count(), selection_start_frame_,
-                  selection_end_frame_, session_active, playhead_fraction);
+    const std::span<const double> beats =
+        beat_grid_ ? std::span<const double>(beat_grid_->beat_seconds) : std::span<const double>();
+    draw_waveform(waveform_peaks_, loaded_buffer_->frame_count(), duration_seconds_, beats,
+                  selection_start_frame_, selection_end_frame_, session_active,
+                  playhead_fraction);
 
     if (selection_start_frame_ && selection_end_frame_) {
       const std::size_t lo = std::min(*selection_start_frame_, *selection_end_frame_);
@@ -755,31 +776,31 @@ void PocketApp::draw() {
 
   // Metronome needs a target BPM to click along to, and practice_bpm_ only
   // means anything once a source tempo was detected -- see load().
-  ImGui::BeginDisabled(!detected_bpm_.has_value());
+  ImGui::BeginDisabled(!beat_grid_.has_value());
   ImGui::Checkbox("Metronome", &click_track_enabled_);
   ImGui::EndDisabled();
-  if (!detected_bpm_.has_value() && ImGui::IsItemHovered()) {
+  if (!beat_grid_.has_value() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("No detected tempo to click along to");
   }
 
   ImGui::SameLine();
   ImGui::SetNextItemWidth(100.0f);
-  if (detected_bpm_) {
+  if (beat_grid_) {
     // Practice BPM's own drag range mirrors what Speed can reach
     // (kMinSpeed/kMaxSpeed), since the two are just two views of the same
-    // number: practice_bpm_ == *detected_bpm_ * speed_.
-    const float min_practice_bpm = static_cast<float>(*detected_bpm_ * kMinSpeed);
-    const float max_practice_bpm = static_cast<float>(*detected_bpm_ * kMaxSpeed);
+    // number: practice_bpm_ == beat_grid_->bpm * speed_.
+    const float min_practice_bpm = static_cast<float>(beat_grid_->bpm * kMinSpeed);
+    const float max_practice_bpm = static_cast<float>(beat_grid_->bpm * kMaxSpeed);
     if (ImGui::DragFloat("Practice BPM", &practice_bpm_, 1.0f, min_practice_bpm, max_practice_bpm,
                           "%.0f")) {
       // Only propagate from Practice BPM to Speed when this widget is the
       // one the user just changed -- recomputing both directions every
       // frame regardless of which one moved would fight the mouse mid-drag.
       const float new_speed =
-          static_cast<float>(pocket::speed_for_target_bpm(*detected_bpm_, practice_bpm_));
+          static_cast<float>(pocket::speed_for_target_bpm(beat_grid_->bpm, practice_bpm_));
       speed_ = std::clamp(new_speed, kMinSpeed, kMaxSpeed);
       // Reflect the clamp (if any) back so the two controls never disagree.
-      practice_bpm_ = static_cast<float>(*detected_bpm_ * speed_);
+      practice_bpm_ = static_cast<float>(beat_grid_->bpm * speed_);
     }
   } else {
     // No source tempo to link against -- plain disabled placeholder rather
@@ -794,10 +815,10 @@ void PocketApp::draw() {
   }
 
   ImGui::SetNextItemWidth(180.0f);
-  if (ImGui::SliderFloat("Speed", &speed_, kMinSpeed, kMaxSpeed, "%.2fx") && detected_bpm_) {
+  if (ImGui::SliderFloat("Speed", &speed_, kMinSpeed, kMaxSpeed, "%.2fx") && beat_grid_) {
     // Same rule in the other direction: only propagate when Speed is the
     // widget that just changed.
-    practice_bpm_ = static_cast<float>(*detected_bpm_ * speed_);
+    practice_bpm_ = static_cast<float>(beat_grid_->bpm * speed_);
   }
 
   ImGui::EndDisabled();

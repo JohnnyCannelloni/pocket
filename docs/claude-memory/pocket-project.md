@@ -15,8 +15,8 @@ player is ahead of / behind the beat, in ms. Targets sub-5ms latency and zero
 allocations in the audio callback. Stack: CMake + FetchContent, miniaudio,
 RtMidi, dr_mp3, Dear ImGui + GLFW, stb_image, Catch2. macOS, Apple Clang.
 
-It must be **defensible by the user in a technical interview** — that drives
-how we work, see [[pocket-working-agreement]].
+Goal changed 2026-12-14: **ship as soon as possible**, keep it simple — see
+[[pocket-working-agreement]].
 
 **Repo:** git root `~/Documents/code/pocket` (branch `main`), GitHub
 `JohnnyCannelloni/pocket` (private; the account name differs from the user's
