@@ -44,5 +44,21 @@ target_link_libraries(imgui PUBLIC glfw)
 find_package(OpenGL REQUIRED)
 
 # ---------------------------------------------------------------------------
+# stb_image -- single-header PNG decoder for the logo icon. Same
+# header-only-drop-in idea as ImGui above, but there's nothing to compile as
+# its own library: just make the source dir available on the include path
+# and let main.cpp provide the STB_IMAGE_IMPLEMENTATION translation unit.
+# No release tags, so this pins the exact commit we vetted -- same as dr_mp3
+# in engine/CMakeLists.txt.
+# ---------------------------------------------------------------------------
+FetchContent_Declare(stb
+  GIT_REPOSITORY https://github.com/nothings/stb.git
+  GIT_TAG        2c980bb59875b0d32144a71867fbdebb2f77cd20)
+FetchContent_Populate(stb)
+
+# ---------------------------------------------------------------------------
 add_executable(pocket-rt src/main.cpp)
+target_include_directories(pocket-rt PRIVATE ${stb_SOURCE_DIR})
 target_link_libraries(pocket-rt PRIVATE pocket_engine imgui OpenGL::GL pocket_flags)
+target_compile_definitions(pocket-rt PRIVATE
+  POCKET_UI_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")

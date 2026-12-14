@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <optional>
@@ -15,6 +16,31 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+
+// stb_image is a single-header, STB-style C library: this is the one
+// translation unit where STB_IMAGE_IMPLEMENTATION is defined, generating the
+// actual decoder. STBI_ONLY_PNG drops the other format decoders -- the only
+// asset this app loads is assets/logo_icon.png.
+//
+// The header is C, compiled here under our -Wall -Wextra -Wpedantic -Wshadow
+// -Wconversion -Wsign-conversion -Werror flags, and it is not warning-clean
+// under those (implicit int/size_t signedness changes throughout its
+// buffer-handling internals). Silencing that is scoped to just this
+// #include, not the whole file, so -Werror still applies in full to the code
+// below -- same treatment as dr_mp3.h in engine/src/mp3.cpp.
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wsign-conversion"
+#pragma clang diagnostic ignored "-Wconversion"
+#pragma clang diagnostic ignored "-Wshadow"
+#pragma clang diagnostic ignored "-Wunused-function"
+#endif
+#include <stb_image.h>
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 
 #include "pocket/audio_buffer.hpp"
 #include "pocket/audio_file.hpp"
@@ -35,35 +61,41 @@ void glfw_error_callback(int error, const char* description) {
 constexpr float kMinSpeed = 0.25f;
 constexpr float kMaxSpeed = 2.0f;
 
-// A small, deliberate palette in place of ImGui::StyleColorsDark()'s stock
-// blue-on-gray -- warm charcoal neutrals (closer to a hardware mixer panel
-// than a generic dashboard) with a single amber accent reserved for primary
-// actions and "live" state, and a warm off-white text so it doesn't read as
-// cold/default. Kept as named constants so every widget pulls from the same
-// small set of colors instead of literals scattered per call site.
-constexpr ImVec4 kColorBg(0.078f, 0.086f, 0.102f, 1.00f);
-constexpr ImVec4 kColorPanel(0.110f, 0.122f, 0.141f, 1.00f);
-constexpr ImVec4 kColorFrame(0.149f, 0.165f, 0.192f, 1.00f);
-constexpr ImVec4 kColorFrameHover(0.184f, 0.204f, 0.235f, 1.00f);
-constexpr ImVec4 kColorFrameActive(0.220f, 0.243f, 0.278f, 1.00f);
-constexpr ImVec4 kColorBorder(0.227f, 0.247f, 0.278f, 0.70f);
-constexpr ImVec4 kColorText(0.929f, 0.922f, 0.902f, 1.00f);
-constexpr ImVec4 kColorTextMuted(0.541f, 0.553f, 0.576f, 1.00f);
-constexpr ImVec4 kColorAccent(0.851f, 0.604f, 0.267f, 1.00f);
-constexpr ImVec4 kColorAccentHover(0.902f, 0.675f, 0.361f, 1.00f);
-constexpr ImVec4 kColorAccentActive(0.741f, 0.510f, 0.212f, 1.00f);
-constexpr ImVec4 kColorOnAccent(0.129f, 0.086f, 0.020f, 1.00f);  // text on an amber button
-constexpr ImVec4 kColorLedOn(0.357f, 0.788f, 0.486f, 1.00f);
-constexpr ImVec4 kColorLedOff(0.322f, 0.337f, 0.365f, 1.00f);
-constexpr ImVec4 kColorError(0.878f, 0.478f, 0.431f, 1.00f);
-// A cool ice-white for the waveform playhead -- distinct from both the
-// muted waveform line and the warm amber selection highlight, and
-// deliberately not the transport LED's green so "this is live position on
-// the timeline" doesn't get conflated with "the device is producing audio".
-constexpr ImVec4 kColorPlayhead(0.780f, 0.867f, 0.912f, 1.00f);
+// A small, deliberate palette lifted from the Pocket logo -- near-black
+// neutrals (closer to a hardware mixer panel than a generic dashboard) with
+// two accents: teal/cyan (the drum head) for primary actions, and a
+// lime-green (the beat-grid/needle) reserved for "on/active" state. Kept as
+// named constants so every widget pulls from the same small set of colors
+// instead of literals scattered per call site.
+constexpr ImVec4 kColorBg(0.035f, 0.035f, 0.039f, 1.00f);
+constexpr ImVec4 kColorPanel(0.098f, 0.102f, 0.110f, 1.00f);
+constexpr ImVec4 kColorFrame(0.145f, 0.151f, 0.161f, 1.00f);
+constexpr ImVec4 kColorFrameHover(0.184f, 0.192f, 0.204f, 1.00f);
+constexpr ImVec4 kColorFrameActive(0.220f, 0.231f, 0.247f, 1.00f);
+constexpr ImVec4 kColorBorder(0.30f, 0.32f, 0.34f, 0.60f);
+constexpr ImVec4 kColorText(0.961f, 0.961f, 0.957f, 1.00f);
+constexpr ImVec4 kColorTextMuted(0.55f, 0.57f, 0.58f, 1.00f);
+constexpr ImVec4 kColorAccent(0.176f, 0.851f, 0.808f, 1.00f);
+constexpr ImVec4 kColorAccentHover(0.30f, 0.91f, 0.87f, 1.00f);
+constexpr ImVec4 kColorAccentActive(0.11f, 0.68f, 0.65f, 1.00f);
+constexpr ImVec4 kColorOnAccent(0.02f, 0.06f, 0.06f, 1.00f);  // text on a teal-filled button
+constexpr ImVec4 kColorLedOn(0.604f, 0.859f, 0.180f, 1.00f);
+constexpr ImVec4 kColorLedOff(0.30f, 0.31f, 0.33f, 1.00f);
+constexpr ImVec4 kColorError(0.90f, 0.36f, 0.36f, 1.00f);
+// A near-white for the waveform playhead -- distinct from both the muted
+// waveform line and the teal selection highlight, and deliberately not the
+// transport LED's lime-green so "this is live position on the timeline"
+// doesn't get conflated with "the device is producing audio".
+constexpr ImVec4 kColorPlayhead(0.95f, 0.96f, 0.95f, 1.00f);
 
 constexpr ImVec2 kButtonSize(112.0f, 0.0f);
 constexpr float kCardGap = 18.0f;
+
+// The header logo icon is a real lockup mark, not a favicon -- sized well
+// past the "POCKET" text's own line height so the drum-in-pocket
+// illustration actually reads at a glance instead of shrinking to a blurry
+// square. Width is derived from the source asset's aspect ratio.
+constexpr float kHeaderLogoHeight = 72.0f;
 
 // Bucket count for the waveform peaks display -- enough to look like a real
 // waveform at typical window widths without redrawing thousands of lines a
@@ -75,6 +107,42 @@ constexpr float kWaveformHeight = 96.0f;
 // comment there. Left null (falling back to the default font) if the file
 // couldn't be loaded, so a missing font never turns into a crash.
 ImFont* g_display_font = nullptr;
+
+// Set once in main() by load_logo_icon_texture() -- see its comment. Left 0
+// (nothing drawn, header falls back to text alone) if the image couldn't be
+// loaded or decoded, so a missing/corrupt asset never turns into a crash.
+GLuint g_logo_icon_texture = 0;
+float g_logo_icon_aspect = 0.8f;  // width / height, used as a fallback if decoding fails after upload
+
+// Loads assets/logo_icon.png and uploads it as an OpenGL texture for
+// ImGui::Image() to reference by GLuint. Must run after the GL context is
+// current (glfwMakeContextCurrent) but can happen any time before the first
+// frame that draws the header. Purely decorative, so any failure (missing
+// file, bad PNG, ...) just leaves g_logo_icon_texture at 0 and the caller
+// skips drawing it -- never worth crashing or logging loudly over.
+void load_logo_icon_texture() {
+  const std::string path = std::string(POCKET_UI_ASSETS_DIR) + "/logo_icon.png";
+  int width = 0;
+  int height = 0;
+  int channels = 0;
+  stbi_uc* pixels = stbi_load(path.c_str(), &width, &height, &channels, 4);
+  if (pixels == nullptr) {
+    return;
+  }
+
+  GLuint texture = 0;
+  glGenTextures(1, &texture);
+  glBindTexture(GL_TEXTURE_2D, texture);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+  stbi_image_free(pixels);
+
+  g_logo_icon_texture = texture;
+  if (height > 0) {
+    g_logo_icon_aspect = static_cast<float>(width) / static_cast<float>(height);
+  }
+}
 
 void apply_theme() {
   ImGuiStyle& style = ImGui::GetStyle();
@@ -174,7 +242,7 @@ std::vector<std::pair<float, float>> compute_waveform_peaks(const pocket::AudioB
 // reloaded (off, "Stopped"), ran off the end of processed_buffer_ but the
 // Player wasn't torn down (off, "Finished" -- see the has_active_session()
 // comment for why that's a distinct state from Stopped), paused (steady
-// amber), and actually playing (pulsing green). Pairs with the waveform's
+// teal), and actually playing (pulsing green). Pairs with the waveform's
 // playhead once a Player exists: this is state, that is position.
 void draw_transport_led(bool has_player, bool session_active, bool paused) {
   const float radius = 5.0f;
@@ -405,7 +473,17 @@ void PocketApp::load() {
   processed_buffer_.reset();
   play_error_.clear();
 
-  auto bytes = pocket::read_file(path_buf_);
+  // Typed or pasted paths routinely carry leading/trailing whitespace (a
+  // stray newline from a copy-paste is the common case) that read_file
+  // would otherwise treat as part of the filename and fail to open.
+  const auto not_space = [](unsigned char c) { return std::isspace(c) == 0; };
+  std::string trimmed_path(path_buf_);
+  trimmed_path.erase(trimmed_path.begin(),
+                      std::find_if(trimmed_path.begin(), trimmed_path.end(), not_space));
+  trimmed_path.erase(std::find_if(trimmed_path.rbegin(), trimmed_path.rend(), not_space).base(),
+                      trimmed_path.end());
+
+  auto bytes = pocket::read_file(trimmed_path);
   if (!bytes.ok()) {
     load_error_ = pocket::to_string(bytes.error());
     loaded_buffer_.reset();
@@ -414,7 +492,7 @@ void PocketApp::load() {
     selection_end_frame_.reset();
     return;
   }
-  auto audio = pocket::parse_audio_file(bytes.value(), path_buf_);
+  auto audio = pocket::parse_audio_file(bytes.value(), trimmed_path);
   if (!audio.ok()) {
     load_error_ = pocket::to_string(audio.error());
     loaded_buffer_.reset();
@@ -539,15 +617,23 @@ void PocketApp::draw() {
   if (g_display_font != nullptr) {
     ImGui::PushFont(g_display_font);
   }
+  if (g_logo_icon_texture != 0) {
+    // The icon is the tall item on this line -- draw it first, then drop the
+    // "POCKET" text's baseline down to sit at the icon's vertical center,
+    // rather than the other way around (see kHeaderLogoHeight).
+    const float icon_width = kHeaderLogoHeight * g_logo_icon_aspect;
+    const float row_top = ImGui::GetCursorPosY();
+    ImGui::Image(static_cast<ImTextureID>(g_logo_icon_texture),
+                 ImVec2(icon_width, kHeaderLogoHeight));
+    ImGui::SameLine(0.0f, 12.0f);
+    ImGui::SetCursorPosY(row_top + (kHeaderLogoHeight - ImGui::GetTextLineHeight()) * 0.5f);
+  }
   ImGui::TextColored(kColorAccent, "POCKET");
   if (g_display_font != nullptr) {
     ImGui::PopFont();
   }
-  ImGui::SameLine(0.0f, 14.0f);
-  ImGui::AlignTextToFramePadding();
-  ImGui::TextColored(kColorTextMuted, "practice player");
 
-  ImGui::Dummy(ImVec2(0.0f, 6.0f));
+  ImGui::Dummy(ImVec2(0.0f, 14.0f));
   ImGui::Separator();
   ImGui::Dummy(ImVec2(0.0f, kCardGap));
 
@@ -839,6 +925,8 @@ int main() {
   }
   glfwMakeContextCurrent(window);
   glfwSwapInterval(1);
+
+  load_logo_icon_texture();
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
