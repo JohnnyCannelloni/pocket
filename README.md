@@ -11,11 +11,14 @@ are sub-5ms round-trip latency and **zero allocations in the audio callback**.
 | Path | What |
 |---|---|
 | [`pocket-rt/`](pocket-rt/) | The trainer. Two independent subprojects, one per agent — see [`pocket-rt/CLAUDE.md`](pocket-rt/CLAUDE.md). |
-| [`pocket-rt/engine/`](pocket-rt/engine/) | Audio I/O, DSP (resampling, click track, WSOLA), WAV parsing, MIDI input. |
+| [`pocket-rt/engine/`](pocket-rt/engine/) | Audio I/O, WAV/MP3 decoding, DSP (WSOLA time-stretch, click track, tempo detection, trim/concat), MIDI input. |
 | [`pocket-rt/ui/`](pocket-rt/ui/) | Dear ImGui + GLFW frontend. |
+| [`pocket-rt/demo/`](pocket-rt/demo/) | A short demo groove to load into the app. |
 | [`docs/`](docs/) | Increment plans and working notes. |
 
 ## Intended architecture
+
+This is the target design, not what runs today -- see Status below.
 
 Four threads, no locks between them:
 
@@ -56,19 +59,30 @@ dependencies.
 
 ## Status
 
-Engine: WAV loading, playback, a metronome click track, WSOLA time-stretching
-(tempo changes without the pitch shift a naive resampler would introduce), and
-MIDI input capture all work, verified against real audio output and real MIDI
-hardware. UI: a working player screen (load, play, metronome, speed control).
+Working:
 
-In progress: pause/resume + restart on the engine's `Player`, and automatic
-BPM detection so a target practice tempo can be requested directly instead of
-an arbitrary speed multiplier.
+- **Engine:** WAV (16-bit PCM) and MP3 loading; playback with pause/resume;
+  WSOLA time-stretching (tempo changes without the pitch shift a naive
+  resampler would introduce); a synthesized metronome click; automatic BPM
+  detection; trim/concat buffer edits; MIDI note capture.
+- **UI:** load by path or drag-and-drop, waveform with playhead, Metronome +
+  Practice BPM + Speed controls, Play/Pause/Restart, and re-stretching a
+  selected segment of the waveform at its own speed.
 
-Not started: the actual timing scorer — comparing captured MIDI hits against
-the song's beat grid and flagging early/late hits. MIDI capture and (once it
-lands) BPM detection are the prerequisites; the comparison logic and the
-"Analysis" thread itself don't exist yet.
+How it runs today: everything is processed up front. Pressing Play applies the
+click track and time-stretch to the whole song, then the audio callback just
+copies from that finished buffer (no allocation or locks on the audio thread).
+Changing speed means stopping and playing again. The streaming, four-thread
+design above is still the target.
+
+In progress: beat tracking. BPM detection currently reports only an average
+tempo, and the click starts at 0:00 rather than on the song's first beat, so
+the metronome drifts against the music. The fix finds the time of every beat.
+
+Not started: the timing scorer -- comparing captured hits against the beat
+grid and flagging early/late ones. It needs the beat grid above, a link
+between MIDI timestamps and the playback timeline, and latency compensation.
+Audio input (for guitarists without MIDI) doesn't exist yet either.
 
 wavtool, an earlier warm-up CLI (RIFF/WAV parsing, gain/mono/trim), served its
 purpose and was removed from the tree — still recoverable from git history if

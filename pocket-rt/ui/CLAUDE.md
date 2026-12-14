@@ -10,7 +10,9 @@ If a feature needs an engine capability that doesn't exist yet (pause/seek on `P
 
 ## What's already here
 
-`src/main.cpp` is a minimal skeleton proving the link boundary works: opens a window, shows `pocket::version()` from the engine. It's a starting point, not a pattern worth preserving for its own sake -- replace it as real UI takes shape.
+`src/main.cpp` is the whole app, one file: a `PocketApp` class with Source (path input + drag-and-drop), Waveform (peaks, playhead, segment selection + re-stretch), and Playback (Metronome, Practice BPM, Speed, Play/Pause/Restart) sections. The theme is a small set of named color constants at the top of the file, taken from the logo in `assets/logo_icon.png`; use those rather than new literals.
+
+`PocketApp` member order matters: `processed_buffer_` is declared before `player_` because `Player` holds a pointer into it.
 
 ## Build
 
