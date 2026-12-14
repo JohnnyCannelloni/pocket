@@ -70,6 +70,12 @@ int main(int argc, char** argv) {
   } else {
     std::cout << "detected tempo: none (buffer too short or no clear rhythmic pulse)\n";
   }
+  if (const auto grid = pocket::track_beats(*buffer)) {
+    std::cout << "tracked beats: " << grid->beat_seconds.size() << " beats, " << grid->bpm
+              << " BPM (median), first beat at " << grid->beat_seconds.front() << " s\n";
+  } else {
+    std::cout << "tracked beats: none\n";
+  }
 
   if (args.size() >= 3) {
     const auto bpm = parse_double(args[2]);
