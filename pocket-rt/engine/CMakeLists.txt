@@ -43,10 +43,14 @@ FetchContent_MakeAvailable(rtmidi)
 # exposes no consumable target, so FetchContent_MakeAvailable would configure
 # it but leave nothing to link -- populate the source only and hand-roll an
 # INTERFACE target, same shape as ui/CMakeLists.txt's Dear ImGui integration.
+#
+# GIT_SUBMODULES "" skips its only submodule, a copy of miniaudio used by
+# those tests; cloning it can hang the configure step.
 # ---------------------------------------------------------------------------
 FetchContent_Declare(dr_mp3
   GIT_REPOSITORY https://github.com/mackron/dr_libs.git
-  GIT_TAG        b55a0d9a30b91ad8901f89ecf05f76a33186c185)
+  GIT_TAG        b55a0d9a30b91ad8901f89ecf05f76a33186c185
+  GIT_SUBMODULES "")
 FetchContent_Populate(dr_mp3)
 
 add_library(dr_mp3 INTERFACE)

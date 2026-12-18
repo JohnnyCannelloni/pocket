@@ -16,6 +16,10 @@ if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Debug CACHE STRING "Build type" FORCE)
 endif()
 
+# RtMidi defaults this to ON in the cache, which makes miniaudio's extra nodes
+# build as shared libraries, and fail to link, from the second configure on.
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
 include(FetchContent)
 
 # ---------------------------------------------------------------------------

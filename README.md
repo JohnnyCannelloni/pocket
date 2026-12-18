@@ -39,6 +39,17 @@ in. Developed on macOS with Apple Clang.
 
 Requires CMake ≥ 3.25, a C++20 compiler, and Ninja.
 
+To use the app, build Release. Debug is far slower at changing speed:
+
+```sh
+cd pocket-rt
+cmake -S . -B build_release -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build_release
+./build_release/ui/pocket-rt
+```
+
+For development, build Debug and run the tests:
+
 ```sh
 cd pocket-rt
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
