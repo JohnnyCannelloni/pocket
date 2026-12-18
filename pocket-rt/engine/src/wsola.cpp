@@ -1,6 +1,7 @@
 #include "pocket/wsola.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cassert>
 #include <cmath>
 #include <cstddef>
@@ -62,6 +63,30 @@ std::vector<float> downmix(std::span<const float> samples, std::size_t channels,
   return mono;
 }
 
+// Nearly all of wsola_stretch's time is spent here. Summing into independent
+// lanes lets the compiler use SIMD: it can't reorder a single running float
+// sum on its own, because that changes the rounding.
+float dot_product(std::span<const float> a, std::span<const float> b) {
+  constexpr std::size_t kLanes = 16;
+  std::array<float, kLanes> lanes{};
+
+  const std::size_t vectorized = a.size() - a.size() % kLanes;
+  for (std::size_t i = 0; i < vectorized; i += kLanes) {
+    for (std::size_t lane = 0; lane < kLanes; ++lane) {
+      lanes[lane] += a[i + lane] * b[i + lane];
+    }
+  }
+
+  float sum = 0.0f;
+  for (const float lane : lanes) {
+    sum += lane;
+  }
+  for (std::size_t i = vectorized; i < a.size(); ++i) {
+    sum += a[i] * b[i];
+  }
+  return sum;
+}
+
 // Finds the offset in [lo, hi] whose `length`-frame run most resembles the
 // reference run at `reference_start` -- plain dot-product cross-correlation,
 // maximized over candidates. Unnormalized: within a tolerance window this
@@ -69,13 +94,11 @@ std::vector<float> downmix(std::span<const float> samples, std::size_t channels,
 // candidates to win, so the extra normalization pass isn't worth the cost.
 std::size_t best_offset(std::span<const float> mono, std::size_t reference_start,
                          std::size_t length, std::size_t lo, std::size_t hi) {
+  const auto reference = mono.subspan(reference_start, length);
   std::size_t best = lo;
   float best_score = -std::numeric_limits<float>::infinity();
   for (std::size_t offset = lo; offset <= hi; ++offset) {
-    float score = 0.0f;
-    for (std::size_t i = 0; i < length; ++i) {
-      score += mono[reference_start + i] * mono[offset + i];
-    }
+    const float score = dot_product(reference, mono.subspan(offset, length));
     if (score > best_score) {
       best_score = score;
       best = offset;
