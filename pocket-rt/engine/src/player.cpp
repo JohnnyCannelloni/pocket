@@ -39,6 +39,7 @@ struct Player::Impl {
   std::atomic<bool> metronome{false};
   std::atomic<std::uint64_t> loop{kNoLoop};
   std::atomic<bool> restart_pending{false};
+  std::atomic<std::size_t> count_in_beats{0};  // 0 = no count-in requested
 
   // Written by the callback, read by the UI thread.
   std::atomic<std::size_t> position{0};
@@ -73,14 +74,17 @@ struct Player::Impl {
     if (impl->restart_pending.exchange(false, std::memory_order_relaxed)) {
       stream.seek(0);
     }
+    const float speed = impl->speed.load(std::memory_order_relaxed);
+    if (const std::size_t beats = impl->count_in_beats.exchange(0, std::memory_order_relaxed)) {
+      stream.start_count_in(beats, speed);
+    }
 
     const auto channels = static_cast<std::size_t>(device->playback.channels);
     const auto requested_frames = static_cast<std::size_t>(frame_count);
     const std::span<float> out(static_cast<float*>(output), requested_frames * channels);
 
     const std::size_t written =
-        stream.render(out, impl->speed.load(std::memory_order_relaxed),
-                      impl->metronome.load(std::memory_order_relaxed));
+        stream.render(out, speed, impl->metronome.load(std::memory_order_relaxed));
     // Song over mid-callback: pad with silence rather than leaving whatever
     // garbage was already in the device's output buffer.
     std::fill(out.begin() + static_cast<std::ptrdiff_t>(written * channels), out.end(), 0.0f);
@@ -148,6 +152,10 @@ void Player::resume() { ma_device_start(&impl_->device); }
 void Player::restart() {
   impl_->restart_pending.store(true, std::memory_order_relaxed);
   impl_->finished.store(false, std::memory_order_relaxed);
+}
+
+void Player::count_in(std::size_t beats) {
+  impl_->count_in_beats.store(beats, std::memory_order_relaxed);
 }
 
 void Player::set_speed(float speed) { impl_->speed.store(speed, std::memory_order_relaxed); }

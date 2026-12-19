@@ -262,3 +262,86 @@ TEST_CASE("PlaybackStream output doesn't depend on render chunk size", "[playbac
     CHECK(render(stream, seconds(3.0), chunk, 0.8, true) == reference);
   }
 }
+
+namespace {
+
+// Beats every 0.5 s from 0.5 s to 9.5 s.
+std::vector<double> half_second_beats() {
+  std::vector<double> beats;
+  for (double t = 0.5; t < 9.9; t += 0.5) {
+    beats.push_back(t);
+  }
+  return beats;
+}
+
+double rms(std::span<const float> samples) {
+  double sum = 0.0;
+  for (const float s : samples) {
+    sum += static_cast<double>(s) * static_cast<double>(s);
+  }
+  return std::sqrt(sum / static_cast<double>(samples.size()));
+}
+
+}  // namespace
+
+TEST_CASE("PlaybackStream counts in four clicks that lead into the next beat",
+          "[playback_stream]") {
+  const AudioBuffer silence(kSampleRate, 1, std::vector<float>(seconds(10.0), 0.0f));
+  const auto beats = half_second_beats();
+
+  for (const double speed : {1.0, 0.75}) {
+    PlaybackStream stream(silence);
+    stream.set_beats(beats);
+    stream.seek(seconds(1.0));  // on a beat
+    stream.start_count_in(4, speed);
+
+    // Metronome on, so the beat the count-in leads into clicks too.
+    const auto out = render(stream, seconds(4.0), 512, speed, true);
+    const auto onsets = click_onsets(out);
+    REQUIRE(onsets.size() >= 6);
+    const double interval = 0.5 / speed * kSampleRate;
+    for (std::size_t k = 0; k < 6; ++k) {
+      CHECK(std::abs(static_cast<double>(onsets[k]) - static_cast<double>(k) * interval) <= kTwoMs);
+    }
+  }
+}
+
+TEST_CASE("PlaybackStream count-in plays the audio before an off-beat position as a pickup",
+          "[playback_stream]") {
+  const AudioBuffer tone = sine_tone(220.0, seconds(10.0));
+  PlaybackStream stream(tone);
+  stream.set_beats(half_second_beats());
+  stream.seek(seconds(1.25));  // halfway between the beats at 1.0 and 1.5
+  stream.start_count_in(4, 1.0);
+
+  // The beat at 1.5 s lands 2 s in, so the song starts 0.25 s before that.
+  const auto out = render(stream, seconds(2.5), 512, 1.0, false);
+  const std::span<const float> samples(out);
+  CHECK(rms(samples.subspan(seconds(1.55), seconds(0.15))) < 1e-6);  // after the 4th click, before the song
+  CHECK(rms(samples.subspan(seconds(1.80), seconds(0.15))) > 0.2);   // the pickup
+}
+
+TEST_CASE("PlaybackStream count-in does nothing without beats", "[playback_stream]") {
+  const AudioBuffer tone = sine_tone(220.0, seconds(4.0));
+  PlaybackStream with(tone);
+  PlaybackStream without(tone);
+  with.start_count_in(4, 1.0);
+
+  CHECK(render(with, seconds(1.0), 512, 1.0, false) ==
+        render(without, seconds(1.0), 512, 1.0, false));
+}
+
+TEST_CASE("PlaybackStream seek cancels a count-in", "[playback_stream]") {
+  const AudioBuffer tone = sine_tone(220.0, seconds(10.0));
+  PlaybackStream counted(tone);
+  PlaybackStream plain(tone);
+  counted.set_beats(half_second_beats());
+  plain.set_beats(half_second_beats());
+
+  counted.start_count_in(4, 1.0);
+  counted.seek(seconds(2.0));
+  plain.seek(seconds(2.0));
+
+  CHECK(render(counted, seconds(1.0), 512, 1.0, false) ==
+        render(plain, seconds(1.0), 512, 1.0, false));
+}

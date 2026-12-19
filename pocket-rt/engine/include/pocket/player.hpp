@@ -45,6 +45,10 @@ class Player {
   // without changing whether the device is running.
   void restart();
 
+  // Plays `beats` count-in clicks before playback continues (see
+  // PlaybackStream::start_count_in). Call it before start() or resume().
+  void count_in(std::size_t beats);
+
   // Pitch-preserving playback speed, 1 = original. Precondition: speed > 0.
   void set_speed(float speed);
 

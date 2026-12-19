@@ -10,9 +10,9 @@ If a feature needs an engine capability that doesn't exist yet (pause/seek on `P
 
 ## What's already here
 
-`src/main.cpp` is the whole app, one file: a `PocketApp` class with Source (path input + drag-and-drop), Waveform (peaks, playhead, segment selection + re-stretch), and Playback (Metronome, Practice BPM, Speed, Play/Pause/Restart) sections. The theme is a small set of named color constants at the top of the file, taken from the logo in `assets/logo_icon.png`; use those rather than new literals.
+`src/main.cpp` is the whole app, one file: a `PocketApp` class with Source (path input, Load, an Open... file dialog via nativefiledialog-extended, and drag-and-drop), Waveform (peaks, beat ticks, playhead, drag to select a loop region), and Playback (Metronome, Count-in, Loop, Practice BPM, Speed, Play/Pause/Stop) sections. Speed, Metronome and Loop apply live through `Player`; Count-in is read on Play and Resume. The theme is a small set of named color constants at the top of the file, taken from the logo in `assets/logo_icon.png`; use those rather than new literals.
 
-`PocketApp` member order matters: `processed_buffer_` is declared before `player_` because `Player` holds a pointer into it.
+`PocketApp` member order matters: `loaded_buffer_` is declared before `player_` because `Player` holds a pointer into it.
 
 ## Build
 

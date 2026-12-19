@@ -59,6 +59,7 @@ void glfw_error_callback(int error, const char* description) {
 }
 
 constexpr float kMinSpeed = 0.25f;
+constexpr std::size_t kCountInBeats = 4;
 constexpr float kMaxSpeed = 2.0f;
 
 // A small, deliberate palette lifted from the Pocket logo -- near-black
@@ -425,6 +426,8 @@ class PocketApp {
   bool loop_enabled_ = false;
 
   bool click_track_enabled_ = false;
+  // One bar of clicks before Play and Resume, so you can come in on time.
+  bool count_in_enabled_ = false;
   // Set by load() from track_beats(), against
   // loaded_buffer_. nullopt whenever the source has no clear rhythmic pulse
   // (too short, ambient, rubato, ...) -- see tempo.hpp. The metronome clicks
@@ -550,6 +553,9 @@ void PocketApp::play() {
   player_->set_speed(speed_);
   player_->set_metronome(click_track_enabled_);
   apply_loop();
+  if (count_in_enabled_) {
+    player_->count_in(kCountInBeats);
+  }
   player_->start();
 }
 
@@ -713,14 +719,21 @@ void PocketApp::draw() {
 
   // Metronome needs a target BPM to click along to, and practice_bpm_ only
   // means anything once a source tempo was detected -- see load().
+  const auto explain_if_no_tempo = [this] {
+    if (!beat_grid_.has_value() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+      ImGui::SetTooltip("No detected tempo to click along to");
+    }
+  };
   ImGui::BeginDisabled(!beat_grid_.has_value());
   if (ImGui::Checkbox("Metronome", &click_track_enabled_) && player_) {
     player_->set_metronome(click_track_enabled_);
   }
+  explain_if_no_tempo();
+  ImGui::SameLine();
+  // Not live like the others: it's read when Play or Resume is pressed.
+  ImGui::Checkbox("Count-in", &count_in_enabled_);
+  explain_if_no_tempo();
   ImGui::EndDisabled();
-  if (!beat_grid_.has_value() && ImGui::IsItemHovered()) {
-    ImGui::SetTooltip("No detected tempo to click along to");
-  }
 
   ImGui::SameLine();
   ImGui::SetNextItemWidth(100.0f);
@@ -806,6 +819,9 @@ void PocketApp::draw() {
   ImGui::EndDisabled();
   if (pause_resume_pressed) {
     if (paused_) {
+      if (count_in_enabled_) {
+        player_->count_in(kCountInBeats);
+      }
       player_->resume();
     } else {
       player_->pause();

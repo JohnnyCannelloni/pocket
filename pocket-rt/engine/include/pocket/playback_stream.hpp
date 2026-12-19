@@ -34,6 +34,13 @@ class PlaybackStream {
   void set_loop(std::size_t start_frame, std::size_t end_frame);
   void clear_loop();
 
+  // Plays `beats` clicks before the song continues, spaced at the local beat
+  // interval played back at `speed`, timed so the next beat lands where the
+  // click after the last would. If the position isn't on a beat, the audio
+  // leading up to that beat plays in under the last clicks as a pickup.
+  // Replaces any count-in already in progress; does nothing without beats.
+  void start_count_in(std::size_t beats, double speed);
+
   // Fills interleaved `out` (frames * channels) at `speed`, mixing clicks on
   // the beats when `metronome` is on. Speed is applied per 10 ms hop, so a
   // change takes effect within one hop. Returns frames written: fewer than
@@ -48,6 +55,7 @@ class PlaybackStream {
 
  private:
   bool produce_hop(double speed, bool metronome);
+  void mix_count_in(std::span<float> out);
   [[nodiscard]] std::size_t find_click_start(double hop_start, double speed) const;
 
   const AudioBuffer* source_;
@@ -86,6 +94,15 @@ class PlaybackStream {
   std::vector<double> beat_frames_;  // sorted, in source frames
   std::vector<float> click_;
   std::size_t click_pos_ = 0;  // == click_.size() when no click is playing
+
+  // Count-in, in output frames since start_count_in(). Silence plays until
+  // pre_roll_left_ runs out, then the song; the clicks are mixed over both.
+  std::size_t pre_roll_left_ = 0;
+  std::size_t count_clicks_left_ = 0;
+  double count_elapsed_ = 0.0;
+  double next_count_click_ = 0.0;
+  double count_interval_ = 0.0;
+  std::size_t count_click_pos_ = 0;  // own cursor, so it never fights the metronome's
 };
 
 }  // namespace pocket

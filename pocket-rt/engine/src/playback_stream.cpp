@@ -133,6 +133,7 @@ PlaybackStream::PlaybackStream(const AudioBuffer& source)
 
   click_ = detail::synthesize_click(source.sample_rate());
   click_pos_ = click_.size();
+  count_click_pos_ = click_.size();
 }
 
 void PlaybackStream::set_beats(std::span<const double> beat_seconds) {
@@ -164,6 +165,10 @@ void PlaybackStream::seek(std::size_t source_frame) {
   next_pos_ = static_cast<double>(source_frame);
   first_window_ = true;
   click_pos_ = click_.size();
+
+  pre_roll_left_ = 0;
+  count_clicks_left_ = 0;
+  count_click_pos_ = click_.size();
 }
 
 void PlaybackStream::set_loop(std::size_t start_frame, std::size_t end_frame) {
@@ -185,11 +190,64 @@ void PlaybackStream::set_loop(std::size_t start_frame, std::size_t end_frame) {
 
 void PlaybackStream::clear_loop() { looping_ = false; }
 
+void PlaybackStream::start_count_in(std::size_t beats, double speed) {
+  assert(speed > 0.0);
+  if (beats == 0 || beat_frames_.size() < 2) {
+    return;
+  }
+
+  // The next beat at or after the position, as a distance in source frames
+  // (wrapping into the loop if no beat is left before its end), and the
+  // beat spacing around it.
+  const auto pos = static_cast<double>(position());
+  const auto next_beat = [&](double from) {
+    return std::lower_bound(beat_frames_.begin(), beat_frames_.end(), from);
+  };
+  auto it = next_beat(pos);
+  double distance = 0.0;
+  if (looping_ && (it == beat_frames_.end() || *it >= static_cast<double>(loop_end_))) {
+    it = next_beat(static_cast<double>(loop_start_));
+    if (it != beat_frames_.end() && *it < static_cast<double>(loop_end_)) {
+      distance = (static_cast<double>(loop_end_) - pos) + (*it - static_cast<double>(loop_start_));
+    }
+  } else if (it != beat_frames_.end()) {
+    distance = *it - pos;
+  }
+  if (it == beat_frames_.end()) {
+    --it;  // past the last beat: count in straight into the current position
+  }
+  const auto index = static_cast<std::size_t>(it - beat_frames_.begin());
+  const double interval = index + 1 < beat_frames_.size()
+                              ? beat_frames_[index + 1] - beat_frames_[index]
+                              : beat_frames_[index] - beat_frames_[index - 1];
+
+  // Everything below is in output frames. The beat lands `beats` intervals
+  // after the first click; the song starts early enough to reach it then.
+  // A long intro (distance > beats * interval) means no silence at all and
+  // the clicks play over the intro instead.
+  const double lead_in = (static_cast<double>(beats) * interval - distance) / speed;
+  const double song_start = std::max(lead_in, 0.0);
+  const double beat_at = song_start + distance / speed;
+
+  pre_roll_left_ = static_cast<std::size_t>(std::round(song_start));
+  count_clicks_left_ = beats;
+  count_interval_ = interval / speed;
+  next_count_click_ = beat_at - static_cast<double>(beats) * count_interval_;
+  count_elapsed_ = 0.0;
+  count_click_pos_ = click_.size();
+}
+
 std::size_t PlaybackStream::render(std::span<float> out, double speed, bool metronome) {
   assert(speed > 0.0);
 
   const std::size_t frames = out.size() / channels_;
   std::size_t written = 0;
+
+  const std::size_t silence = std::min(frames, pre_roll_left_);
+  std::fill_n(out.begin(), silence * channels_, 0.0f);
+  pre_roll_left_ -= silence;
+  written = silence;
+
   while (written < frames) {
     if (ready_pos_ == ready_len_ && !produce_hop(speed, metronome)) {
       break;
@@ -200,7 +258,32 @@ std::size_t PlaybackStream::render(std::span<float> out, double speed, bool metr
     ready_pos_ += n;
     written += n;
   }
+
+  mix_count_in(out.first(written * channels_));
   return written;
+}
+
+void PlaybackStream::mix_count_in(std::span<float> out) {
+  const std::size_t frames = out.size() / channels_;
+  for (std::size_t i = 0; i < frames; ++i) {
+    if (count_clicks_left_ == 0 && count_click_pos_ >= click_.size()) {
+      return;
+    }
+    if (count_clicks_left_ > 0 && count_elapsed_ >= next_count_click_) {
+      count_click_pos_ = 0;
+      --count_clicks_left_;
+      next_count_click_ += count_interval_;
+    }
+    count_elapsed_ += 1.0;
+    if (count_click_pos_ >= click_.size()) {
+      continue;
+    }
+    const float click = click_[count_click_pos_++];
+    for (std::size_t ch = 0; ch < channels_; ++ch) {
+      float& sample = out[i * channels_ + ch];
+      sample = std::clamp(sample + click, -1.0f, 1.0f);
+    }
+  }
 }
 
 std::size_t PlaybackStream::position() const {

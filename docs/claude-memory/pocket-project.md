@@ -37,22 +37,21 @@ merge-base against main → `cp` changed files into the real tree → build →
 ctest → verify by hand → commit → push. Remove finished worktrees *and* their
 `worktree-agent-*` branches afterwards (16 had piled up by Dec 2026).
 
-**Status as of 2026-12-14:**
-- Working: WAV(16-bit)/MP3 load, Player with pause/resume, WSOLA stretch
-  (pitch preserved, confirmed by ear), click track, BPM detection
-  (autocorrelation, average tempo only), trim/concat, MIDI capture. UI:
-  drag-drop load, waveform + playhead, segment re-stretch, Metronome/Practice
-  BPM/Speed, Play/Pause/Restart, teal theme + logo.
-- Everything is processed up front on Play (UI thread), not streamed; speed
-  changes need stop + replay. The README's four-thread lock-free design is the
-  target, not reality.
-- **In progress — beat tracking** (plan approved 2026-12-14): metronome drifts
-  because BPM is hop-quantized and clicks start at 0:00. Fix: Ellis-style DP
-  beat tracker → `BeatGrid{bpm, beat_seconds}` in tempo.hpp; UI stretches
-  first then mixes clicks at `beat/speed`, draws beat ticks on the waveform.
-  Engine then UI, via the two agents.
-- Not started: the timing scorer (needs the beat grid, MIDI-timestamp ↔
-  playback-time link, latency compensation). Guitarists need audio input,
-  which doesn't exist yet — MIDI only covers e-drums.
-- Known minor bug: `Player::restart()` races the callback's cursor store
-  (unused by the UI).
+**Status as of 2026-12-19:**
+- Working and confirmed by the user's ear ("works amazing"): WAV(16-bit)/MP3
+  load, beat tracking (`track_beats` → `BeatGrid`), streaming playback via
+  `PlaybackStream` (live WSOLA in the audio callback): live speed, seamless
+  section loop (drag on waveform + Loop checkbox), live metronome on tracked
+  beats, Play/Pause/Stop. Release build: ~0.02 ms per 512-frame render.
+  Debug (ASan) can drop out — use `build_release` for listening.
+- Segment re-stretch feature removed (user didn't need it). trim/concat stay in
+  the engine, unused by the UI.
+- Not started: the timing scorer (needs MIDI-timestamp ↔ playback-time link,
+  latency compensation; guitarists need audio input, which doesn't exist).
+- **v1 scope decided 2026-12-19: ship only once the timing trainer is in**
+  ("that's the heart of the application"). Packaging/signing come after it.
+- Shipping not done: UI loads the logo from an absolute source-tree path
+  (`POCKET_UI_ASSETS_DIR`), no .app bundle, no code signing. User hasn't yet
+  said what v1 includes or how it's distributed.
+- Known: ~8 ms late click at 0.75× was measured with the old offline
+  pipeline; not re-measured with streaming.
