@@ -18,6 +18,7 @@
 #include <imgui.h>
 #include <imgui_impl_glfw.h>
 #include <imgui_impl_opengl3.h>
+#include <nfd.h>
 
 // stb_image is a single-header, STB-style C library: this is the one
 // translation unit where STB_IMAGE_IMPLEMENTATION is defined, generating the
@@ -396,14 +397,14 @@ class PocketApp {
  public:
   void draw();
 
-  // Same load path as typing a path and pressing Load/Enter -- lets the
-  // GLFW drop callback in main() hand off a dropped file without knowing
-  // anything about PocketApp's internals.
-  void load_dropped_file(const char* path);
+  // Same load path as typing a path and pressing Load/Enter -- used by the
+  // Open dialog and the GLFW drop callback in main().
+  void load_file(const char* path);
 
  private:
   bool has_active_session() const;
   void load();
+  void open_file_dialog();
   void play();
   std::optional<std::pair<std::size_t, std::size_t>> selection() const;
   void apply_loop();
@@ -449,12 +450,26 @@ bool PocketApp::has_active_session() const {
   return player_.has_value() && !player_->finished();
 }
 
-void PocketApp::load_dropped_file(const char* path) {
+void PocketApp::load_file(const char* path) {
   if (has_active_session()) {
     return;
   }
   std::snprintf(path_buf_, sizeof(path_buf_), "%s", path);
   load();
+}
+
+// Blocks the UI thread while the native panel is open, which is fine: it's
+// only reachable while nothing is playing (see the Source card in draw()).
+void PocketApp::open_file_dialog() {
+  nfdu8char_t* path = nullptr;
+  const nfdu8filteritem_t filter{"Audio", "wav,mp3"};
+  const nfdresult_t result = NFD_OpenDialogU8(&path, &filter, 1, nullptr);
+  if (result == NFD_OKAY) {
+    load_file(path);
+    NFD_FreePathU8(path);
+  } else if (result == NFD_ERROR) {
+    load_error_ = NFD_GetError();
+  }
 }
 
 void PocketApp::load() {
@@ -600,15 +615,20 @@ void PocketApp::draw() {
   draw_section_label("SOURCE");
   begin_card("##source_card");
   ImGui::BeginDisabled(session_active);
-  ImGui::SetNextItemWidth(-(kButtonSize.x + 20.0f));
+  ImGui::SetNextItemWidth(-(2.0f * kButtonSize.x + 30.0f));
   const bool enter_pressed =
       ImGui::InputTextWithHint("##path", "path to .wav or .mp3 file, or drop one here", path_buf_,
                                 sizeof(path_buf_), ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
   const bool load_pressed = ImGui::Button("Load", kButtonSize);
+  ImGui::SameLine();
+  const bool open_pressed = ImGui::Button("Open...", kButtonSize);
   ImGui::EndDisabled();
   if (!session_active && (enter_pressed || load_pressed)) {
     load();
+  }
+  if (!session_active && open_pressed) {
+    open_file_dialog();
   }
 
   ImGui::Spacing();
@@ -834,7 +854,7 @@ void drop_callback(GLFWwindow* window, int count, const char** paths) {
   // Only the first dropped file is used -- there's nowhere in this UI to
   // queue more than one.
   auto* app = static_cast<PocketApp*>(glfwGetWindowUserPointer(window));
-  app->load_dropped_file(paths[0]);
+  app->load_file(paths[0]);
 }
 
 }  // namespace
@@ -893,6 +913,10 @@ int main() {
   ImGui_ImplGlfw_InitForOpenGL(window, true);
   ImGui_ImplOpenGL3_Init(glsl_version);
 
+  // Without it the Open button reports an error instead of crashing, so a
+  // failure here isn't fatal.
+  const bool dialogs_ready = NFD_Init() == NFD_OKAY;
+
   PocketApp app;
   glfwSetWindowUserPointer(window, &app);
   glfwSetDropCallback(window, drop_callback);
@@ -918,6 +942,9 @@ int main() {
     glfwSwapBuffers(window);
   }
 
+  if (dialogs_ready) {
+    NFD_Quit();
+  }
   ImGui_ImplOpenGL3_Shutdown();
   ImGui_ImplGlfw_Shutdown();
   ImGui::DestroyContext();

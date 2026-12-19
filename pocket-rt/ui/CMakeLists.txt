@@ -57,8 +57,19 @@ FetchContent_Declare(stb
 FetchContent_Populate(stb)
 
 # ---------------------------------------------------------------------------
+# nativefiledialog-extended -- the native "Open" panel (AppKit on macOS).
+# Ships its own CMakeLists.txt with an `nfd` target that links the system
+# frameworks it needs; its tests are off by default as a subproject.
+# ---------------------------------------------------------------------------
+FetchContent_Declare(nfd
+  GIT_REPOSITORY https://github.com/btzy/nativefiledialog-extended.git
+  GIT_TAG        v1.4.1
+  GIT_SHALLOW    TRUE)
+FetchContent_MakeAvailable(nfd)
+
+# ---------------------------------------------------------------------------
 add_executable(pocket-rt src/main.cpp)
 target_include_directories(pocket-rt PRIVATE ${stb_SOURCE_DIR})
-target_link_libraries(pocket-rt PRIVATE pocket_engine imgui OpenGL::GL pocket_flags)
+target_link_libraries(pocket-rt PRIVATE pocket_engine imgui OpenGL::GL nfd pocket_flags)
 target_compile_definitions(pocket-rt PRIVATE
   POCKET_UI_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets")
