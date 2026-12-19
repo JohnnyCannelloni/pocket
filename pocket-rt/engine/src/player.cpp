@@ -1,60 +1,105 @@
 #include "pocket/player.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
-#include <cstring>
+#include <cstdint>
 
 #include <miniaudio.h>
 
+#include "pocket/playback_stream.hpp"
+
 namespace pocket {
 
+namespace {
+
+// A loop is two 32-bit frame indices packed into one atomic word, so the
+// callback can never see a new start paired with an old end.
+constexpr std::uint64_t kNoLoop = ~std::uint64_t{0};
+
+std::uint64_t pack_loop(std::size_t start, std::size_t end) {
+  return (static_cast<std::uint64_t>(start) << 32) | static_cast<std::uint32_t>(end);
+}
+
+static_assert(std::atomic<float>::is_always_lock_free);
+static_assert(std::atomic<bool>::is_always_lock_free);
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
+static_assert(std::atomic<std::size_t>::is_always_lock_free);
+
+}  // namespace
+
 struct Player::Impl {
-  const AudioBuffer* buffer;
-  std::atomic<std::size_t> cursor{0};
+  explicit Impl(const AudioBuffer& source) : stream(source) {}
+
+  PlaybackStream stream;  // touched only by the audio callback once playing
+
+  // Written by the UI thread, read by the callback. Relaxed is enough: each
+  // is a self-contained value and none guards other memory.
+  std::atomic<float> speed{1.0f};
+  std::atomic<bool> metronome{false};
+  std::atomic<std::uint64_t> loop{kNoLoop};
+  std::atomic<bool> restart_pending{false};
+
+  // Written by the callback, read by the UI thread.
+  std::atomic<std::size_t> position{0};
+  std::atomic<bool> finished{false};
+
+  std::uint64_t applied_loop = kNoLoop;  // callback-only
   ma_device device{};
 
   // Member of Impl, not a free function, so it can reach Impl (a private
   // nested type of Player) without needing outside access to it.
   //
-  // Real-time audio callback: no allocation, no locks beyond the atomic
-  // cursor, no syscalls. Nothing else writes the cursor.
+  // Real-time audio callback: no allocation, no locks, no syscalls -- the
+  // stream renders into the device buffer directly, and every control comes
+  // in through the atomics above.
   static void data_callback(ma_device* device, void* output, const void* /*input*/,
                              ma_uint32 frame_count) {
     auto* impl = static_cast<Impl*>(device->pUserData);
-    const auto samples = impl->buffer->samples();
-    const auto channels = static_cast<std::size_t>(impl->buffer->channel_count());
-    const auto total_frames = impl->buffer->frame_count();
+    auto& stream = impl->stream;
 
-    const std::size_t start_frame = impl->cursor.load(std::memory_order_relaxed);
-    const std::size_t frames_available =
-        start_frame < total_frames ? total_frames - start_frame : std::size_t{0};
+    // Loop before seek, so a restart while looping lands on the new loop's
+    // start.
+    const std::uint64_t loop = impl->loop.load(std::memory_order_relaxed);
+    if (loop != impl->applied_loop) {
+      if (loop == kNoLoop) {
+        stream.clear_loop();
+      } else {
+        stream.set_loop(static_cast<std::size_t>(loop >> 32),
+                        static_cast<std::size_t>(loop & 0xFFFFFFFFu));
+      }
+      impl->applied_loop = loop;
+    }
+    if (impl->restart_pending.exchange(false, std::memory_order_relaxed)) {
+      stream.seek(0);
+    }
+
+    const auto channels = static_cast<std::size_t>(device->playback.channels);
     const auto requested_frames = static_cast<std::size_t>(frame_count);
-    const std::size_t frames_to_copy =
-        frames_available < requested_frames ? frames_available : requested_frames;
+    const std::span<float> out(static_cast<float*>(output), requested_frames * channels);
 
-    auto* out = static_cast<float*>(output);
-    if (frames_to_copy > 0) {
-      std::memcpy(out, samples.data() + start_frame * channels,
-                  frames_to_copy * channels * sizeof(float));
-    }
-    if (frames_to_copy < requested_frames) {
-      // Buffer exhausted mid-callback: pad the rest with silence rather than
-      // leaving whatever garbage was already in the device's output buffer.
-      std::memset(out + frames_to_copy * channels, 0,
-                  (requested_frames - frames_to_copy) * channels * sizeof(float));
-    }
+    const std::size_t written =
+        stream.render(out, impl->speed.load(std::memory_order_relaxed),
+                      impl->metronome.load(std::memory_order_relaxed));
+    // Song over mid-callback: pad with silence rather than leaving whatever
+    // garbage was already in the device's output buffer.
+    std::fill(out.begin() + static_cast<std::ptrdiff_t>(written * channels), out.end(), 0.0f);
 
-    impl->cursor.store(start_frame + frames_to_copy, std::memory_order_relaxed);
+    impl->position.store(stream.position(), std::memory_order_relaxed);
+    impl->finished.store(written < requested_frames, std::memory_order_relaxed);
   }
 };
 
-std::optional<Player> Player::create(const AudioBuffer& buffer) {
-  auto* impl = new Impl{&buffer, {}, {}};
+std::optional<Player> Player::create(const AudioBuffer& source,
+                                     std::span<const double> beat_seconds) {
+  // On the heap so the callback's pUserData stays valid when Player moves.
+  auto* impl = new Impl(source);
+  impl->stream.set_beats(beat_seconds);
 
   ma_device_config config = ma_device_config_init(ma_device_type_playback);
   config.playback.format = ma_format_f32;
-  config.playback.channels = buffer.channel_count();
-  config.sampleRate = buffer.sample_rate();
+  config.playback.channels = source.channel_count();
+  config.sampleRate = source.sample_rate();
   config.dataCallback = Impl::data_callback;
   config.pUserData = impl;
 
@@ -93,17 +138,38 @@ void Player::pause() { ma_device_stop(&impl_->device); }
 
 // Same primitive as start(): ma_device_start on an already-stopped device
 // resumes exactly where it left off, because nothing about stopping the
-// device touches the cursor (see Impl::data_callback above).
+// device touches the stream (see Impl::data_callback above).
 void Player::resume() { ma_device_start(&impl_->device); }
 
-void Player::restart() { impl_->cursor.store(0, std::memory_order_relaxed); }
+// The seek itself happens on the audio thread, the only one that touches
+// the stream, so position_frames() catches up once the device runs again.
+// finished is cleared here so a poll right after restart() doesn't still
+// see the old end of song.
+void Player::restart() {
+  impl_->restart_pending.store(true, std::memory_order_relaxed);
+  impl_->finished.store(false, std::memory_order_relaxed);
+}
+
+void Player::set_speed(float speed) { impl_->speed.store(speed, std::memory_order_relaxed); }
+
+void Player::set_metronome(bool on) { impl_->metronome.store(on, std::memory_order_relaxed); }
+
+void Player::set_loop(std::size_t start_frame, std::size_t end_frame) {
+  if (start_frame >= end_frame) {
+    clear_loop();
+    return;
+  }
+  impl_->loop.store(pack_loop(start_frame, end_frame), std::memory_order_relaxed);
+}
+
+void Player::clear_loop() { impl_->loop.store(kNoLoop, std::memory_order_relaxed); }
 
 bool Player::finished() const noexcept {
-  return impl_->cursor.load(std::memory_order_relaxed) >= impl_->buffer->frame_count();
+  return impl_->finished.load(std::memory_order_relaxed);
 }
 
 std::size_t Player::position_frames() const noexcept {
-  return impl_->cursor.load(std::memory_order_relaxed);
+  return impl_->position.load(std::memory_order_relaxed);
 }
 
 }  // namespace pocket

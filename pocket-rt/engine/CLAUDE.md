@@ -10,7 +10,7 @@ Changing a signature in `include/pocket/*.hpp` is a breaking change for the UI s
 
 ## Real-time constraints
 
-`Player::Impl::data_callback` in `src/player.cpp` (and anything it calls) runs on the audio thread: no allocation, no locks beyond the existing atomic cursor, no logging, no syscalls, no exceptions -- see the root `CLAUDE.md`. Everything else here (parsing, DSP transforms like `resample_speed`/`add_click_track`, file I/O) runs off that thread and has no such constraint.
+`Player::Impl::data_callback` in `src/player.cpp` (and anything it calls) runs on the audio thread -- that includes `PlaybackStream::render` and friends: no allocation, no locks (controls arrive through the atomics in `Impl`), no logging, no syscalls, no exceptions -- see the root `CLAUDE.md`. Everything else here (parsing, DSP transforms like `resample_speed`/`add_click_track`, file I/O) runs off that thread and has no such constraint.
 
 ## Build and test independently
 

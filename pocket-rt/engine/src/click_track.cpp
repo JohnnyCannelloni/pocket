@@ -3,36 +3,15 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
-#include <numbers>
 #include <span>
 #include <utility>
 #include <vector>
 
+#include "click.hpp"
+
 namespace pocket {
 
 namespace {
-
-constexpr double kClickFrequencyHz = 1000.0;
-constexpr double kClickDurationSeconds = 0.03;  // a short tick, not a tone
-// ~5 time constants over the click's duration decays it to near-silence by
-// the end, so truncating the tail at kClickDurationSeconds isn't audible.
-constexpr double kClickDecayTimeConstant = kClickDurationSeconds / 5.0;
-constexpr float kClickAmplitude = 0.5f;
-
-std::vector<float> synthesize_click(std::uint32_t sample_rate) {
-  const auto frame_count =
-      static_cast<std::size_t>(kClickDurationSeconds * static_cast<double>(sample_rate));
-
-  std::vector<float> click(frame_count);
-  for (std::size_t i = 0; i < frame_count; ++i) {
-    const double t = static_cast<double>(i) / static_cast<double>(sample_rate);
-    const double envelope = std::exp(-t / kClickDecayTimeConstant);
-    const double wave = std::sin(2.0 * std::numbers::pi * kClickFrequencyHz * t);
-    click[i] = static_cast<float>(kClickAmplitude * envelope * wave);
-  }
-  return click;
-}
 
 // Mixes one click into interleaved `out` starting at `beat_start`, cut short
 // if it would run past the last frame.
@@ -56,7 +35,7 @@ AudioBuffer add_click_track(const AudioBuffer& buffer, double bpm) {
   const auto channels = static_cast<std::size_t>(buffer.channel_count());
   const auto frame_count = buffer.frame_count();
   const double frames_per_beat = static_cast<double>(buffer.sample_rate()) * 60.0 / bpm;
-  const std::vector<float> click = synthesize_click(buffer.sample_rate());
+  const std::vector<float> click = detail::synthesize_click(buffer.sample_rate());
 
   std::vector<float> out(buffer.samples().begin(), buffer.samples().end());
 
@@ -72,7 +51,7 @@ AudioBuffer add_click_track(const AudioBuffer& buffer, std::span<const double> b
   const auto channels = static_cast<std::size_t>(buffer.channel_count());
   const auto frame_count = buffer.frame_count();
   const auto sample_rate = static_cast<double>(buffer.sample_rate());
-  const std::vector<float> click = synthesize_click(buffer.sample_rate());
+  const std::vector<float> click = detail::synthesize_click(buffer.sample_rate());
 
   std::vector<float> out(buffer.samples().begin(), buffer.samples().end());
 
