@@ -72,23 +72,18 @@ dependencies.
 
 Working:
 
-- **Engine:** WAV (16-bit PCM) and MP3 loading; playback with pause/resume;
+- **Engine:** WAV (16-bit PCM) and MP3 loading; streaming playback with live
   WSOLA time-stretching (tempo changes without the pitch shift a naive
-  resampler would introduce); a synthesized metronome click; automatic BPM
-  detection; trim/concat buffer edits; MIDI note capture.
-- **UI:** load by path or drag-and-drop, waveform with playhead, Metronome +
-  Practice BPM + Speed controls, Play/Pause/Restart, and re-stretching a
-  selected segment of the waveform at its own speed.
+  resampler would introduce), seamless section looping and a live metronome;
+  beat tracking (the time of every beat, so the click follows the song);
+  MIDI note capture.
+- **UI:** load by path or drag-and-drop, waveform with playhead and beat
+  ticks, Speed / Practice BPM / Metronome / Loop controls that all work while
+  playing, and Play/Pause/Stop.
 
-How it runs today: everything is processed up front. Pressing Play applies the
-click track and time-stretch to the whole song, then the audio callback just
-copies from that finished buffer (no allocation or locks on the audio thread).
-Changing speed means stopping and playing again. The streaming, four-thread
-design above is still the target.
-
-In progress: beat tracking. BPM detection currently reports only an average
-tempo, and the click starts at 0:00 rather than on the song's first beat, so
-the metronome drifts against the music. The fix finds the time of every beat.
+How it runs: the audio callback time-stretches the song 10 ms at a time,
+reading speed, loop and metronome from lock-free atomics the UI thread
+writes. It never allocates, locks or does I/O.
 
 Not started: the timing scorer -- comparing captured hits against the beat
 grid and flagging early/late ones. It needs the beat grid above, a link

@@ -46,13 +46,10 @@
 
 #include "pocket/audio_buffer.hpp"
 #include "pocket/audio_file.hpp"
-#include "pocket/audio_ops.hpp"
-#include "pocket/click_track.hpp"
 #include "pocket/error.hpp"
 #include "pocket/io.hpp"
 #include "pocket/player.hpp"
 #include "pocket/tempo.hpp"
-#include "pocket/wsola.hpp"
 
 namespace {
 
@@ -241,7 +238,7 @@ std::vector<std::pair<float, float>> compute_waveform_peaks(const pocket::AudioB
 
 // A small round transport LED, the way a tape deck or mixer shows transport
 // state rather than a generic status pill. Four states: never played /
-// reloaded (off, "Stopped"), ran off the end of processed_buffer_ but the
+// reloaded (off, "Stopped"), played to the end of the song but the
 // Player wasn't torn down (off, "Finished" -- see the has_active_session()
 // comment for why that's a distinct state from Stopped), paused (steady
 // teal), and actually playing (pulsing green). Pairs with the waveform's
@@ -273,23 +270,17 @@ void draw_transport_led(bool has_player, bool session_active, bool paused) {
 }
 
 // Draws the cached peaks as a vertical line per bucket (min to max), custom
-// drawn like the LED above, plus the segment selection highlight and the
-// playback playhead. The waveform's *drawing* -- bars, selection highlight,
-// playhead -- always renders at full visibility; only the click-drag
-// gesture that sets the selection is gated by session_active, so playback
-// position stays legible even while editing controls are locked out (a
-// dimmed everything-including-the-marker view would be exactly wrong at the
-// moment you most want to see where playback is). Selection is written back
-// as frame indices, not pixel coordinates, so it's stable across resizes --
-// the pixel<->frame mapping here is only ever recomputed from the current
-// width, never stored. playhead_fraction is a proportion through the song
-// in [0, 1], not a frame index against frame_count -- see the call site for
-// why. beat_seconds (from track_beats) are drawn as faint ticks so you can
-// see whether the detected beats sit on the transients.
-void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_t frame_count,
+// drawn like the LED above, plus the loop selection highlight and the
+// playback playhead. Selection is written back as frame indices, not pixel
+// coordinates, so it's stable across resizes. beat_seconds (from
+// track_beats) are drawn as faint ticks so you can see whether the detected
+// beats sit on the transients. Returns true on the frame a drag ends, so the
+// caller can hand the finished selection to the Player once rather than on
+// every mouse move.
+bool draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_t frame_count,
                     double duration_seconds, std::span<const double> beat_seconds,
                     std::optional<std::size_t>& selection_start_frame,
-                    std::optional<std::size_t>& selection_end_frame, bool session_active,
+                    std::optional<std::size_t>& selection_end_frame,
                     std::optional<float> playhead_fraction) {
   const float width = ImGui::GetContentRegionAvail().x;
   const ImVec2 top_left = ImGui::GetCursorScreenPos();
@@ -325,10 +316,7 @@ void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_
 
   // An invisible button gives hover/active/drag tracking over the region
   // the waveform was just drawn into, without ImGui rendering anything of
-  // its own on top of it. Disabled while a session is active so a click
-  // mid-playback can't start a new selection -- it still occupies the same
-  // layout space either way, so nothing above shifts.
-  ImGui::BeginDisabled(session_active);
+  // its own on top of it.
   ImGui::InvisibleButton("##waveform", ImVec2(width, kWaveformHeight));
 
   const auto x_to_frame = [&](float x) -> std::size_t {
@@ -343,7 +331,7 @@ void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_
   } else if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
     selection_end_frame = x_to_frame(ImGui::GetMousePos().x);
   }
-  ImGui::EndDisabled();
+  const bool drag_ended = ImGui::IsItemDeactivated();
 
   if (selection_start_frame && selection_end_frame && frame_count > 0 && width > 0.0f) {
     const std::size_t lo = std::min(*selection_start_frame, *selection_end_frame);
@@ -366,6 +354,7 @@ void draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_
     draw_list->AddLine(ImVec2(x, top_left.y), ImVec2(x, bottom_right.y),
                         ImGui::GetColorU32(kColorPlayhead), 2.0f);
   }
+  return drag_ended;
 }
 
 // A small caps label with an accent tick, in place of ImGui::SeparatorText,
@@ -400,11 +389,9 @@ void end_card() {
   ImGui::PopStyleColor();
 }
 
-// Holds the loaded file, the buffer actually fed to playback (click track and
-// speed applied), and the Player. Declaration order matters here:
-// Player::create() stores a pointer into the AudioBuffer it's given, so
-// processed_buffer_ has to outlive player_ -- members are destroyed in
-// reverse declaration order, so processed_buffer_ is declared first.
+// Holds the loaded file and the Player that streams it. Declaration order
+// matters: Player::create() stores a pointer to loaded_buffer_, so it has to
+// outlive player_ -- members are destroyed in reverse declaration order.
 class PocketApp {
  public:
   void draw();
@@ -418,31 +405,26 @@ class PocketApp {
   bool has_active_session() const;
   void load();
   void play();
-  void apply_segment_edit(std::size_t lo, std::size_t hi);
+  std::optional<std::pair<std::size_t, std::size_t>> selection() const;
+  void apply_loop();
 
   char path_buf_[512] = "";
   std::string load_error_;
   std::optional<pocket::AudioBuffer> loaded_buffer_;
   double duration_seconds_ = 0.0;
 
-  // Computed once per successful load() from loaded_buffer_ -- the
-  // original, unedited source -- not processed_buffer_, which has the
-  // click track and speed already baked in and would shift the waveform's
-  // timeline meaning every time playback settings change. See
-  // compute_waveform_peaks(); never recomputed per frame.
+  // Computed once per successful load(); never recomputed per frame.
   std::vector<std::pair<float, float>> waveform_peaks_;
-  // The current click-drag segment selection, in frame indices against
+  // The current click-drag selection, in frame indices against
   // loaded_buffer_ -- not pixel coordinates, so it stays valid across
   // window resizes. Both set together on mouse-down and nullopt until then;
-  // see draw_waveform().
+  // see draw_waveform(). Looped when loop_enabled_.
   std::optional<std::size_t> selection_start_frame_;
   std::optional<std::size_t> selection_end_frame_;
-  // Independent from the global speed_ below -- applies only to the
-  // selected segment, once trim/concat exist to act on it.
-  float segment_speed_ = 1.0f;
+  bool loop_enabled_ = false;
 
   bool click_track_enabled_ = false;
-  // Set by load() and apply_segment_edit() from track_beats(), against
+  // Set by load() from track_beats(), against
   // loaded_buffer_. nullopt whenever the source has no clear rhythmic pulse
   // (too short, ambient, rubato, ...) -- see tempo.hpp. The metronome clicks
   // on beat_seconds; Practice BPM links against bpm.
@@ -452,7 +434,6 @@ class PocketApp {
   float practice_bpm_ = 120.0f;
   float speed_ = 1.0f;
 
-  std::optional<pocket::AudioBuffer> processed_buffer_;
   std::optional<pocket::Player> player_;
   // Player has no getter for "is the device currently running" -- pause()
   // and resume() are fire-and-forget on ma_device, so the UI has to track
@@ -461,13 +442,9 @@ class PocketApp {
   std::string play_error_;
 };
 
-// True from the moment Play succeeds until playback runs off the end of
-// processed_buffer_ (finished()) or the Player is torn down by load()/play().
-// Deliberately not "currently producing audio": it stays true while paused,
-// because Metronome/BPM/Speed and the loaded file are baked into
-// processed_buffer_, and a paused Player still points into it (see load()'s
-// and play()'s teardown-before-touch ordering) just as much as a playing
-// one does -- so the same lock has to cover both.
+// True from the moment Play succeeds until the song plays out (finished())
+// or Stop/load()/play() tears the Player down. Stays true while paused: a
+// paused Player still points into loaded_buffer_, so Load stays locked.
 bool PocketApp::has_active_session() const {
   return player_.has_value() && !player_->finished();
 }
@@ -482,11 +459,10 @@ void PocketApp::load_dropped_file(const char* path) {
 
 void PocketApp::load() {
   // A fresh load invalidates any in-flight playback -- destroy the Player
-  // before touching the buffers, since its audio thread may still be
-  // reading through processed_buffer_ until then.
+  // before touching loaded_buffer_, since its audio thread reads from it.
   player_.reset();
-  processed_buffer_.reset();
   play_error_.clear();
+  loop_enabled_ = false;
 
   // Typed or pasted paths routinely carry leading/trailing whitespace (a
   // stray newline from a copy-paste is the common case) that read_file
@@ -522,12 +498,8 @@ void PocketApp::load() {
       static_cast<double>(loaded_buffer_->frame_count()) / loaded_buffer_->sample_rate();
   load_error_.clear();
 
-  // Peaks are computed once here, against the freshly loaded source, and
-  // cached for every subsequent frame's draw() -- see waveform_peaks_'s
-  // declaration comment for why it's loaded_buffer_ and not
-  // processed_buffer_. A new file also clears any selection left over from
-  // the previous one, since frame indices from one buffer are meaningless
-  // against another.
+  // A new file also clears any selection left over from the previous one,
+  // since frame indices from one buffer are meaningless against another.
   waveform_peaks_ = compute_waveform_peaks(*loaded_buffer_, kWaveformBucketCount);
   selection_start_frame_.reset();
   selection_end_frame_.reset();
@@ -548,78 +520,48 @@ void PocketApp::play() {
   if (!loaded_buffer_) {
     return;
   }
-  // Same lifetime concern as load(): kill the old Player before replacing
-  // the buffer it points into.
   player_.reset();
   paused_ = false;
 
-  pocket::AudioBuffer buffer = *loaded_buffer_;
-  // Unity speed skips WSOLA entirely, so the beat times below must then be
-  // used as-is -- dividing by a speed_ that's merely close to 1 would shift
-  // late beats by milliseconds.
-  double applied_speed = 1.0;
-  if (std::abs(speed_ - 1.0f) > 1e-4f) {
-    applied_speed = static_cast<double>(speed_);
-    buffer = pocket::wsola_stretch(buffer, applied_speed);
-  }
-  if (click_track_enabled_) {
-    // Clicks go in after the stretch, not before: WSOLA can repeat or skip a
-    // short click transient, and it maps time almost linearly (source t lands
-    // at t / speed), so each tracked beat can be placed directly. The
-    // checkbox is only enabled when beat_grid_ has a value.
-    std::vector<double> beats = beat_grid_->beat_seconds;
-    for (double& t : beats) {
-      t /= applied_speed;
-    }
-    buffer = pocket::add_click_track(buffer, beats);
-  }
-  processed_buffer_ = std::move(buffer);
-
-  auto player = pocket::Player::create(*processed_buffer_);
+  const std::span<const double> beats =
+      beat_grid_ ? std::span<const double>(beat_grid_->beat_seconds) : std::span<const double>();
+  auto player = pocket::Player::create(*loaded_buffer_, beats);
   if (!player) {
     play_error_ = "no audio output device available";
-    processed_buffer_.reset();
     return;
   }
   play_error_.clear();
   player_ = std::move(player);
+  player_->set_speed(speed_);
+  player_->set_metronome(click_track_enabled_);
+  apply_loop();
   player_->start();
 }
 
-// Destructively crops the [lo, hi) selection out of loaded_buffer_ and
-// re-stretches it to segment_speed_ -- no undo, no layered history in this
-// first version. The three-way trim/concat split (before, the re-stretched
-// segment, after) is the exact composition proven by the engine's own
-// trim/concat/wsola_stretch integration test.
-void PocketApp::apply_segment_edit(std::size_t lo, std::size_t hi) {
-  pocket::AudioBuffer segment = pocket::trim(*loaded_buffer_, lo, hi);
-  // Skip the stretch at unity, same as play() does for the global speed_ --
-  // no point running WSOLA for a no-op stretch.
-  if (std::abs(segment_speed_ - 1.0f) > 1e-4f) {
-    segment = pocket::wsola_stretch(segment, segment_speed_);
+// The selection as an ordered [lo, hi) range, or nullopt if nothing (or
+// only a click with no drag) is selected.
+std::optional<std::pair<std::size_t, std::size_t>> PocketApp::selection() const {
+  if (!selection_start_frame_ || !selection_end_frame_) {
+    return std::nullopt;
   }
-  loaded_buffer_ = pocket::concat(
-      pocket::concat(pocket::trim(*loaded_buffer_, 0, lo), segment),
-      pocket::trim(*loaded_buffer_, hi, loaded_buffer_->frame_count()));
+  const std::size_t lo = std::min(*selection_start_frame_, *selection_end_frame_);
+  const std::size_t hi = std::max(*selection_start_frame_, *selection_end_frame_);
+  if (hi <= lo) {
+    return std::nullopt;
+  }
+  return std::pair(lo, hi);
+}
 
-  duration_seconds_ =
-      static_cast<double>(loaded_buffer_->frame_count()) / loaded_buffer_->sample_rate();
-  waveform_peaks_ = compute_waveform_peaks(*loaded_buffer_, kWaveformBucketCount);
-
-  // The edit can shift the track's tempo characteristics -- re-detect rather
-  // than trust the pre-edit value. Same handling as load(): no source tempo
-  // means nothing to click along to.
-  beat_grid_ = pocket::track_beats(*loaded_buffer_);
-  if (beat_grid_) {
-    practice_bpm_ = static_cast<float>(beat_grid_->bpm * speed_);
+void PocketApp::apply_loop() {
+  if (!player_) {
+    return;
+  }
+  const auto range = selection();
+  if (loop_enabled_ && range) {
+    player_->set_loop(range->first, range->second);
   } else {
-    click_track_enabled_ = false;
+    player_->clear_loop();
   }
-
-  // Frame indices from before the edit aren't meaningful against a buffer
-  // that may now be a different length.
-  selection_start_frame_.reset();
-  selection_end_frame_.reset();
 }
 
 void PocketApp::draw() {
@@ -706,62 +648,35 @@ void PocketApp::draw() {
   draw_section_label("WAVEFORM");
   begin_card("##waveform_card");
   if (loaded_buffer_) {
-    // Player exists any time a session is active, paused, or finished but
-    // not yet reloaded (has_active_session()) -- draw a playhead in all of
-    // those states, not just while actively producing audio, so a paused
-    // position still shows where you are. Fraction computed exactly like
-    // the elapsed/total readout in the Playback section below: elapsed
-    // against processed_buffer_'s position and sample rate, total against
-    // its frame count. That's a *proportion* through the song, so it stays
-    // meaningful as an x-position across this waveform (which displays
-    // loaded_buffer_, a different buffer) even though Speed != 1x or
-    // Metronome changes processed_buffer_'s frame count relative to the
-    // source.
+    // position_frames() is an index into loaded_buffer_ whatever the speed,
+    // so it maps straight onto this waveform.
     std::optional<float> playhead_fraction;
-    if (player_) {
-      const std::size_t total_frames = processed_buffer_->frame_count();
-      const double sample_rate = static_cast<double>(processed_buffer_->sample_rate());
-      const double elapsed_seconds = static_cast<double>(player_->position_frames()) / sample_rate;
-      const double total_seconds = static_cast<double>(total_frames) / sample_rate;
-      playhead_fraction = total_frames > 0
-                              ? static_cast<float>(elapsed_seconds / total_seconds)
-                              : 0.0f;
+    if (player_ && loaded_buffer_->frame_count() > 0) {
+      playhead_fraction = static_cast<float>(player_->position_frames()) /
+                          static_cast<float>(loaded_buffer_->frame_count());
     }
 
     const std::span<const double> beats =
         beat_grid_ ? std::span<const double>(beat_grid_->beat_seconds) : std::span<const double>();
-    draw_waveform(waveform_peaks_, loaded_buffer_->frame_count(), duration_seconds_, beats,
-                  selection_start_frame_, selection_end_frame_, session_active,
-                  playhead_fraction);
-
-    if (selection_start_frame_ && selection_end_frame_) {
-      const std::size_t lo = std::min(*selection_start_frame_, *selection_end_frame_);
-      const std::size_t hi = std::max(*selection_start_frame_, *selection_end_frame_);
-      // An empty range (a click with no drag) isn't a selection yet -- no
-      // point offering a speed control for zero frames.
-      if (hi > lo) {
-        const double sample_rate = static_cast<double>(loaded_buffer_->sample_rate());
-        ImGui::Spacing();
-        ImGui::TextColored(kColorTextMuted, "%s - %s selected",
-                            format_duration(static_cast<double>(lo) / sample_rate).c_str(),
-                            format_duration(static_cast<double>(hi) / sample_rate).c_str());
-
-        // Editing the source buffer mid-session wouldn't actually corrupt
-        // anything -- processed_buffer_ is already an independent copy made
-        // at play() time -- but it's inconsistent UX to allow it silently
-        // while every other settings control locks during playback. Gate
-        // segment speed and Apply the same way; the click-drag that sets
-        // lo/hi in the first place is gated inside draw_waveform() itself.
-        ImGui::BeginDisabled(session_active);
-        ImGui::SetNextItemWidth(180.0f);
-        ImGui::SliderFloat("Segment Speed", &segment_speed_, kMinSpeed, kMaxSpeed, "%.2fx");
-
-        ImGui::SameLine(0.0f, 20.0f);
-        if (ImGui::Button("Apply", kButtonSize)) {
-          apply_segment_edit(lo, hi);
-        }
-        ImGui::EndDisabled();
+    const bool drag_ended =
+        draw_waveform(waveform_peaks_, loaded_buffer_->frame_count(), duration_seconds_, beats,
+                      selection_start_frame_, selection_end_frame_, playhead_fraction);
+    if (drag_ended) {
+      // A click with no drag clears the selection, and with it the loop.
+      if (!selection()) {
+        loop_enabled_ = false;
       }
+      apply_loop();
+    }
+
+    ImGui::Spacing();
+    if (const auto range = selection()) {
+      const double sample_rate = static_cast<double>(loaded_buffer_->sample_rate());
+      ImGui::TextColored(kColorTextMuted, "%s - %s selected",
+                          format_duration(static_cast<double>(range->first) / sample_rate).c_str(),
+                          format_duration(static_cast<double>(range->second) / sample_rate).c_str());
+    } else {
+      ImGui::TextColored(kColorTextMuted, "Drag across the waveform to select a section to loop");
     }
   } else {
     ImGui::TextColored(kColorTextMuted, "No file loaded");
@@ -772,12 +687,16 @@ void PocketApp::draw() {
 
   draw_section_label("PLAYBACK");
   begin_card("##playback_card");
-  ImGui::BeginDisabled(session_active || !loaded_buffer_);
+  // Everything here applies live while playing; see play() for where the
+  // current values reach a freshly created Player.
+  ImGui::BeginDisabled(!loaded_buffer_);
 
   // Metronome needs a target BPM to click along to, and practice_bpm_ only
   // means anything once a source tempo was detected -- see load().
   ImGui::BeginDisabled(!beat_grid_.has_value());
-  ImGui::Checkbox("Metronome", &click_track_enabled_);
+  if (ImGui::Checkbox("Metronome", &click_track_enabled_) && player_) {
+    player_->set_metronome(click_track_enabled_);
+  }
   ImGui::EndDisabled();
   if (!beat_grid_.has_value() && ImGui::IsItemHovered()) {
     ImGui::SetTooltip("No detected tempo to click along to");
@@ -801,6 +720,9 @@ void PocketApp::draw() {
       speed_ = std::clamp(new_speed, kMinSpeed, kMaxSpeed);
       // Reflect the clamp (if any) back so the two controls never disagree.
       practice_bpm_ = static_cast<float>(beat_grid_->bpm * speed_);
+      if (player_) {
+        player_->set_speed(speed_);
+      }
     }
   } else {
     // No source tempo to link against -- plain disabled placeholder rather
@@ -815,10 +737,25 @@ void PocketApp::draw() {
   }
 
   ImGui::SetNextItemWidth(180.0f);
-  if (ImGui::SliderFloat("Speed", &speed_, kMinSpeed, kMaxSpeed, "%.2fx") && beat_grid_) {
+  if (ImGui::SliderFloat("Speed", &speed_, kMinSpeed, kMaxSpeed, "%.2fx")) {
     // Same rule in the other direction: only propagate when Speed is the
     // widget that just changed.
-    practice_bpm_ = static_cast<float>(beat_grid_->bpm * speed_);
+    if (beat_grid_) {
+      practice_bpm_ = static_cast<float>(beat_grid_->bpm * speed_);
+    }
+    if (player_) {
+      player_->set_speed(speed_);
+    }
+  }
+
+  ImGui::SameLine(0.0f, 20.0f);
+  ImGui::BeginDisabled(!selection().has_value());
+  if (ImGui::Checkbox("Loop", &loop_enabled_)) {
+    apply_loop();
+  }
+  ImGui::EndDisabled();
+  if (!selection().has_value() && ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("Drag across the waveform to select a section first");
   }
 
   ImGui::EndDisabled();
@@ -856,23 +793,13 @@ void PocketApp::draw() {
     paused_ = !paused_;
   }
 
-  // Restart is the only way to voluntarily end a session before
-  // processed_buffer_ plays out on its own -- it ends the session rather
-  // than rewinding the cursor (Player::restart() stays valid engine API,
-  // just unused here). Without this, has_active_session() (see its comment)
-  // never clears mid-playback or while paused -- pausing intentionally
-  // doesn't release it, since Metronome/Practice BPM/Speed are baked into
-  // processed_buffer_ rather than tracked live. Tearing player_ down here is
-  // the same call load()/play() already make before touching
-  // processed_buffer_, so it's equally safe whether Restart lands
-  // mid-playback or while paused, and it re-enables
-  // Load/Metronome/Practice BPM/Speed/Play immediately since they all gate
-  // on has_active_session().
+  // Stop ends the session (the only way to unlock Load mid-song); Play then
+  // starts again from the top, or from the loop start when looping.
   ImGui::SameLine();
   ImGui::BeginDisabled(!session_active);
-  const bool restart_pressed = ImGui::Button("Restart", kButtonSize);
+  const bool stop_pressed = ImGui::Button("Stop", kButtonSize);
   ImGui::EndDisabled();
-  if (restart_pressed) {
+  if (stop_pressed) {
     player_.reset();
     paused_ = false;
   }
@@ -880,25 +807,12 @@ void PocketApp::draw() {
   ImGui::SameLine(0.0f, 24.0f);
   draw_transport_led(player_.has_value(), session_active, paused_);
 
-  // processed_buffer_ and player_ are always constructed and torn down
-  // together (see load() and play()), so a Player implies a known frame
-  // count and sample rate to measure position_frames() against. Measured
-  // against processed_buffer_, not the source file's duration_seconds_ --
-  // wsola_stretch and add_click_track can both change frame_count relative
-  // to the loaded file, so the source duration would drift out of sync with
-  // what's actually queued up for playback whenever Speed != 1x.
   if (player_) {
-    const std::size_t total_frames = processed_buffer_->frame_count();
-    const double sample_rate = static_cast<double>(processed_buffer_->sample_rate());
+    const double sample_rate = static_cast<double>(loaded_buffer_->sample_rate());
     const double elapsed_seconds = static_cast<double>(player_->position_frames()) / sample_rate;
-    const double total_seconds = static_cast<double>(total_frames) / sample_rate;
-
-    // The visual position readout is the waveform's playhead now (see the
-    // WAVEFORM section above) -- this stays as the precise numeric
-    // complement to it.
     ImGui::Dummy(ImVec2(0.0f, 10.0f));
     ImGui::TextColored(kColorTextMuted, "%s / %s", format_duration(elapsed_seconds).c_str(),
-                        format_duration(total_seconds).c_str());
+                        format_duration(duration_seconds_).c_str());
   }
 
   if (!play_error_.empty()) {
