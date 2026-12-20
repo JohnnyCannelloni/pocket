@@ -1,13 +1,17 @@
 #include "pocket/player.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 
 #include <miniaudio.h>
 
+#include "pocket/onset_detector.hpp"
 #include "pocket/playback_stream.hpp"
+#include "timing_ring.hpp"
 
 namespace pocket {
 
@@ -29,9 +33,10 @@ static_assert(std::atomic<std::size_t>::is_always_lock_free);
 }  // namespace
 
 struct Player::Impl {
-  explicit Impl(const AudioBuffer& source) : stream(source) {}
+  explicit Impl(const AudioBuffer& source) : stream(source), detector(source.sample_rate()) {}
 
   PlaybackStream stream;  // touched only by the audio callback once playing
+  OnsetDetector detector;  // likewise
 
   // Written by the UI thread, read by the callback. Relaxed is enough: each
   // is a self-contained value and none guards other memory.
@@ -40,12 +45,25 @@ struct Player::Impl {
   std::atomic<std::uint64_t> loop{kNoLoop};
   std::atomic<bool> restart_pending{false};
   std::atomic<std::size_t> count_in_beats{0};  // 0 = no count-in requested
+  std::atomic<float> sensitivity{0.5f};
 
   // Written by the callback, read by the UI thread.
   std::atomic<std::size_t> position{0};
   std::atomic<bool> finished{false};
+  std::atomic<float> input_level{0.0f};
+  detail::TimingRing timing;  // beats and hits, callback to UI thread
 
-  std::uint64_t applied_loop = kNoLoop;  // callback-only
+  // Callback-only.
+  std::uint64_t applied_loop = kNoLoop;
+  float applied_sensitivity = 0.5f;
+  // Output frames since the device started: the clock for beats and hits.
+  // In duplex mode input frame i of a block arrives alongside output frame
+  // i, so one counter times both; the fixed delay between them is latency,
+  // which the scorer takes off.
+  std::uint64_t clock = 0;
+  std::array<std::size_t, 64> hits{};
+
+  bool listening = false;
   ma_device device{};
 
   // Member of Impl, not a free function, so it can reach Impl (a private
@@ -54,7 +72,7 @@ struct Player::Impl {
   // Real-time audio callback: no allocation, no locks, no syscalls -- the
   // stream renders into the device buffer directly, and every control comes
   // in through the atomics above.
-  static void data_callback(ma_device* device, void* output, const void* /*input*/,
+  static void data_callback(ma_device* device, void* output, const void* input,
                              ma_uint32 frame_count) {
     auto* impl = static_cast<Impl*>(device->pUserData);
     auto& stream = impl->stream;
@@ -91,23 +109,59 @@ struct Player::Impl {
 
     impl->position.store(stream.position(), std::memory_order_relaxed);
     impl->finished.store(written < requested_frames, std::memory_order_relaxed);
+
+    for (const std::size_t frame : stream.rendered_beats()) {
+      impl->timing.push({TimingEvent::Kind::beat, impl->clock + frame});
+    }
+    if (input != nullptr) {
+      impl->detect_hits(std::span(static_cast<const float*>(input), requested_frames));
+    }
+    impl->clock += requested_frames;
+  }
+
+  // Audio thread. `input` is mono, one sample per output frame.
+  void detect_hits(std::span<const float> input) {
+    const float wanted = sensitivity.load(std::memory_order_relaxed);
+    if (wanted != applied_sensitivity) {
+      detector.set_sensitivity(wanted);
+      applied_sensitivity = wanted;
+    }
+
+    const std::size_t count = detector.process(input, hits);
+    for (std::size_t i = 0; i < count; ++i) {
+      timing.push({TimingEvent::Kind::hit, clock + hits[i]});
+    }
+
+    // Peak with a gentle fall, so the UI's slower frame rate still sees
+    // short hits on the meter.
+    float peak = input_level.load(std::memory_order_relaxed) * 0.9f;
+    for (const float sample : input) {
+      peak = std::max(peak, std::abs(sample));
+    }
+    input_level.store(std::min(peak, 1.0f), std::memory_order_relaxed);
   }
 };
 
 std::optional<Player> Player::create(const AudioBuffer& source,
-                                     std::span<const double> beat_seconds) {
+                                     std::span<const double> beat_seconds, bool listen) {
   // On the heap so the callback's pUserData stays valid when Player moves.
   auto* impl = new Impl(source);
   impl->stream.set_beats(beat_seconds);
 
-  ma_device_config config = ma_device_config_init(ma_device_type_playback);
-  config.playback.format = ma_format_f32;
-  config.playback.channels = source.channel_count();
-  config.sampleRate = source.sample_rate();
-  config.dataCallback = Impl::data_callback;
-  config.pUserData = impl;
+  const auto open = [&](ma_device_type type) {
+    ma_device_config config = ma_device_config_init(type);
+    config.playback.format = ma_format_f32;
+    config.playback.channels = source.channel_count();
+    config.capture.format = ma_format_f32;
+    config.capture.channels = 1;
+    config.sampleRate = source.sample_rate();
+    config.dataCallback = Impl::data_callback;
+    config.pUserData = impl;
+    return ma_device_init(nullptr, &config, &impl->device) == MA_SUCCESS;
+  };
 
-  if (ma_device_init(nullptr, &config, &impl->device) != MA_SUCCESS) {
+  impl->listening = listen && open(ma_device_type_duplex);
+  if (!impl->listening && !open(ma_device_type_playback)) {
     delete impl;
     return std::nullopt;
   }
@@ -178,6 +232,23 @@ bool Player::finished() const noexcept {
 
 std::size_t Player::position_frames() const noexcept {
   return impl_->position.load(std::memory_order_relaxed);
+}
+
+bool Player::listening() const noexcept { return impl_->listening; }
+
+void Player::set_sensitivity(float sensitivity) {
+  impl_->sensitivity.store(sensitivity, std::memory_order_relaxed);
+}
+
+void Player::drain_timing(std::vector<TimingEvent>& out) {
+  TimingEvent event;
+  while (impl_->timing.pop(event)) {
+    out.push_back(event);
+  }
+}
+
+float Player::input_level() const noexcept {
+  return impl_->input_level.load(std::memory_order_relaxed);
 }
 
 }  // namespace pocket

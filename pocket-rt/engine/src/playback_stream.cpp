@@ -242,6 +242,17 @@ std::size_t PlaybackStream::render(std::span<float> out, double speed, bool metr
 
   const std::size_t frames = out.size() / channels_;
   std::size_t written = 0;
+  rendered_beat_count_ = 0;
+
+  // While counting in, the song's own beats (from a long intro playing under
+  // the clicks) would double the clicks, so only those after the last click
+  // count.
+  double last_count_click = -1.0;
+  if (count_clicks_left_ > 0) {
+    last_count_click = next_count_click_ +
+                       static_cast<double>(count_clicks_left_ - 1) * count_interval_ -
+                       count_elapsed_;
+  }
 
   const std::size_t silence = std::min(frames, pre_roll_left_);
   std::fill_n(out.begin(), silence * channels_, 0.0f);
@@ -253,6 +264,12 @@ std::size_t PlaybackStream::render(std::span<float> out, double speed, bool metr
       break;
     }
     const std::size_t n = std::min(frames - written, ready_len_ - ready_pos_);
+    if (ready_beat_ >= ready_pos_ && ready_beat_ < ready_pos_ + n) {
+      const std::size_t frame = written + (ready_beat_ - ready_pos_);
+      if (static_cast<double>(frame) > last_count_click) {
+        note_beat(frame);
+      }
+    }
     std::copy_n(ready_.begin() + static_cast<std::ptrdiff_t>(ready_pos_ * channels_),
                 n * channels_, out.begin() + static_cast<std::ptrdiff_t>(written * channels_));
     ready_pos_ += n;
@@ -260,7 +277,19 @@ std::size_t PlaybackStream::render(std::span<float> out, double speed, bool metr
   }
 
   mix_count_in(out.first(written * channels_));
+  std::sort(rendered_beats_.begin(),
+            rendered_beats_.begin() + static_cast<std::ptrdiff_t>(rendered_beat_count_));
   return written;
+}
+
+std::span<const std::size_t> PlaybackStream::rendered_beats() const {
+  return std::span(rendered_beats_).first(rendered_beat_count_);
+}
+
+void PlaybackStream::note_beat(std::size_t frame) {
+  if (rendered_beat_count_ < rendered_beats_.size()) {
+    rendered_beats_[rendered_beat_count_++] = frame;
+  }
 }
 
 void PlaybackStream::mix_count_in(std::span<float> out) {
@@ -271,6 +300,7 @@ void PlaybackStream::mix_count_in(std::span<float> out) {
     }
     if (count_clicks_left_ > 0 && count_elapsed_ >= next_count_click_) {
       count_click_pos_ = 0;
+      note_beat(i);
       --count_clicks_left_;
       next_count_click_ += count_interval_;
     }
@@ -362,7 +392,8 @@ bool PlaybackStream::produce_hop(double speed, bool metronome) {
 
   // Metronome: a click already in progress carries over from the last hop;
   // a beat inside this hop's source range starts a new one.
-  const std::size_t click_start = metronome ? find_click_start(hop_start, speed) : hop_;
+  ready_beat_ = find_click_start(hop_start, speed);
+  const std::size_t click_start = metronome ? ready_beat_ : hop_;
   for (std::size_t i = 0; i < hop_; ++i) {
     if (i == click_start) {
       click_pos_ = 0;

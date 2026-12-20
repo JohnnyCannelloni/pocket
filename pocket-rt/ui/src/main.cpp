@@ -51,6 +51,7 @@
 #include "pocket/io.hpp"
 #include "pocket/player.hpp"
 #include "pocket/tempo.hpp"
+#include "pocket/timing.hpp"
 
 namespace {
 
@@ -59,8 +60,17 @@ void glfw_error_callback(int error, const char* description) {
 }
 
 constexpr float kMinSpeed = 0.25f;
-constexpr std::size_t kCountInBeats = 4;
 constexpr float kMaxSpeed = 2.0f;
+constexpr std::size_t kCountInBeats = 4;
+
+// Trainer: the timing bar spans +-kTimingBarMs, the last kShownHits hits
+// show on it, and Calibrate averages kCalibrationHits hits.
+constexpr double kTimingBarMs = 60.0;
+constexpr std::size_t kShownHits = 16;
+constexpr std::size_t kCalibrationHits = 8;
+// A calibration spread above this says the delay itself isn't steady.
+constexpr double kUnsteadyLatencyMs = 15.0;
+constexpr float kTimingBarHeight = 40.0f;
 
 // A small, deliberate palette lifted from the Pocket logo -- near-black
 // neutrals (closer to a hardware mixer panel than a generic dashboard) with
@@ -359,6 +369,73 @@ bool draw_waveform(const std::vector<std::pair<float, float>>& peaks, std::size_
   return drag_ended;
 }
 
+// A strip from early (left) to late (right) with the on-time band shaded
+// around the center, and the most recent hits as dots -- the newest larger
+// and fully opaque, older ones fading out. Hits beyond the strip's range
+// sit at its edge.
+void draw_timing_bar(std::span<const double> offsets_ms) {
+  ImDrawList* draw_list = ImGui::GetWindowDrawList();
+  const ImVec2 top_left = ImGui::GetCursorScreenPos();
+  const float width = ImGui::GetContentRegionAvail().x;
+  const ImVec2 bottom_right(top_left.x + width, top_left.y + kTimingBarHeight);
+  const float center = top_left.x + width * 0.5f;
+  const float half = width * 0.5f;
+  const float mid_y = top_left.y + kTimingBarHeight * 0.5f;
+
+  draw_list->AddRectFilled(top_left, bottom_right, ImGui::GetColorU32(kColorFrame), 4.0f);
+  ImVec4 band = kColorLedOn;
+  band.w = 0.14f;
+  const float band_half = half * static_cast<float>(pocket::kOnTimeMs / kTimingBarMs);
+  draw_list->AddRectFilled(ImVec2(center - band_half, top_left.y),
+                            ImVec2(center + band_half, bottom_right.y), ImGui::GetColorU32(band));
+  draw_list->AddLine(ImVec2(center, top_left.y), ImVec2(center, bottom_right.y),
+                      ImGui::GetColorU32(kColorTextMuted));
+
+  const ImU32 label_color = ImGui::GetColorU32(kColorTextMuted);
+  const float label_y = mid_y - ImGui::GetTextLineHeight() * 0.5f;
+  draw_list->AddText(ImVec2(top_left.x + 8.0f, label_y), label_color, "early");
+  const float late_width = ImGui::CalcTextSize("late").x;
+  draw_list->AddText(ImVec2(bottom_right.x - late_width - 8.0f, label_y), label_color, "late");
+
+  const std::size_t shown = std::min(offsets_ms.size(), kShownHits);
+  for (std::size_t i = offsets_ms.size() - shown; i < offsets_ms.size(); ++i) {
+    const double offset = offsets_ms[i];
+    const float t = static_cast<float>(std::clamp(offset / kTimingBarMs, -1.0, 1.0));
+    const float x = center + t * (half - 6.0f);
+    const bool newest = i + 1 == offsets_ms.size();
+    ImVec4 color = std::abs(offset) <= pocket::kOnTimeMs ? kColorLedOn : kColorError;
+    // Oldest shown hit at 0.2 alpha, rising to 1 for the newest.
+    const auto age = static_cast<float>(offsets_ms.size() - 1 - i);
+    color.w = 1.0f - 0.8f * age / static_cast<float>(kShownHits);
+    draw_list->AddCircleFilled(ImVec2(x, mid_y), newest ? 7.0f : 4.5f, ImGui::GetColorU32(color));
+  }
+
+  ImGui::Dummy(ImVec2(width, kTimingBarHeight));
+}
+
+// "12 ms late", "8 ms early" or "on the beat", for one hit.
+std::string describe_offset(double offset_ms) {
+  const long rounded = std::lround(offset_ms);
+  if (rounded == 0) {
+    return "on the beat";
+  }
+  return std::to_string(std::abs(rounded)) + (rounded > 0 ? " ms late" : " ms early");
+}
+
+// One line on what to work on, from simple rules over the session so far.
+const char* timing_tip(const pocket::TimingStats& stats) {
+  if (stats.mean_ms < -10.0) {
+    return "You're rushing: let the beat come to you";
+  }
+  if (stats.mean_ms > 10.0) {
+    return "You're dragging: lean into the beat";
+  }
+  if (stats.spread_ms > 20.0) {
+    return "Uneven: loop a short section at 0.75x until it's tight";
+  }
+  return "In the pocket";
+}
+
 // A small caps label with an accent tick, in place of ImGui::SeparatorText,
 // marking the start of a section (Source, Playback) above its card.
 void draw_section_label(const char* text) {
@@ -409,6 +486,8 @@ class PocketApp {
   void play();
   std::optional<std::pair<std::size_t, std::size_t>> selection() const;
   void apply_loop();
+  void update_timing();
+  void draw_trainer();
 
   char path_buf_[512] = "";
   std::string load_error_;
@@ -444,6 +523,21 @@ class PocketApp {
   // which one it last called itself.
   bool paused_ = false;
   std::string play_error_;
+
+  // Trainer. Listen is read on Play, like Count-in: it decides whether the
+  // Player opens the input at all. scorer_ is set while a listening Player
+  // exists, and kept after Stop so the session's numbers stay readable.
+  bool listen_enabled_ = false;
+  int grid_index_ = 0;  // 1/4, 1/8, 1/16
+  float sensitivity_ = 0.5f;
+  float latency_ms_ = 0.0f;
+  std::optional<pocket::TimingScorer> scorer_;
+  // Set while Calibrate collects hits: no latency, quarter-note grid.
+  std::optional<pocket::TimingScorer> calibration_;
+  // How much the delay wobbled during the last calibration; a large one
+  // means the setup (Bluetooth, typically) can't be scored reliably.
+  std::optional<double> calibration_spread_ms_;
+  std::vector<pocket::TimingEvent> timing_events_;  // reused every frame
 };
 
 // True from the moment Play succeeds until the song plays out (finished())
@@ -481,6 +575,8 @@ void PocketApp::load() {
   player_.reset();
   play_error_.clear();
   loop_enabled_ = false;
+  scorer_.reset();
+  calibration_.reset();
 
   // Typed or pasted paths routinely carry leading/trailing whitespace (a
   // stray newline from a copy-paste is the common case) that read_file
@@ -540,10 +636,14 @@ void PocketApp::play() {
   }
   player_.reset();
   paused_ = false;
+  scorer_.reset();
+  calibration_.reset();
 
   const std::span<const double> beats =
       beat_grid_ ? std::span<const double>(beat_grid_->beat_seconds) : std::span<const double>();
-  auto player = pocket::Player::create(*loaded_buffer_, beats);
+  // Without beats there's nothing to score against, so don't open the mic.
+  const bool listen = listen_enabled_ && beat_grid_.has_value();
+  auto player = pocket::Player::create(*loaded_buffer_, beats, listen);
   if (!player) {
     play_error_ = "no audio output device available";
     return;
@@ -552,6 +652,12 @@ void PocketApp::play() {
   player_ = std::move(player);
   player_->set_speed(speed_);
   player_->set_metronome(click_track_enabled_);
+  if (player_->listening()) {
+    player_->set_sensitivity(sensitivity_);
+    scorer_.emplace(loaded_buffer_->sample_rate());
+    scorer_->set_latency_ms(latency_ms_);
+    scorer_->set_subdivision(1 << grid_index_);
+  }
   apply_loop();
   if (count_in_enabled_) {
     player_->count_in(kCountInBeats);
@@ -585,7 +691,146 @@ void PocketApp::apply_loop() {
   }
 }
 
+// Moves this frame's beats and hits from the Player into the scorer (and the
+// calibration, while it runs). Once calibration has its hits, their median
+// offset becomes the latency and the session restarts with it applied.
+void PocketApp::update_timing() {
+  if (!player_ || !scorer_) {
+    return;
+  }
+  timing_events_.clear();
+  player_->drain_timing(timing_events_);
+  for (const auto& event : timing_events_) {
+    scorer_->add(event);
+    if (calibration_) {
+      calibration_->add(event);
+    }
+  }
+
+  if (calibration_ && calibration_->offsets_ms().size() >= kCalibrationHits && beat_grid_) {
+    // The beat as heard right now, at the practice speed.
+    const double beat_ms = 60000.0 / (beat_grid_->bpm * static_cast<double>(speed_));
+    const auto estimate = pocket::estimate_latency(
+        std::span(calibration_->offsets_ms()).first(kCalibrationHits), beat_ms);
+    latency_ms_ = static_cast<float>(estimate.latency_ms);
+    calibration_spread_ms_ = estimate.spread_ms;
+    calibration_.reset();
+    scorer_->reset();
+    scorer_->set_latency_ms(latency_ms_);
+  }
+}
+
+void PocketApp::draw_trainer() {
+  draw_section_label("TRAINER");
+  begin_card("##trainer_card");
+  ImGui::BeginDisabled(!loaded_buffer_ || !beat_grid_.has_value());
+
+  ImGui::BeginDisabled(has_active_session());
+  ImGui::Checkbox("Listen", &listen_enabled_);
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip(beat_grid_ ? "Uses your default input (set in macOS Sound settings).\n"
+                                   "Wear headphones: with speakers the mic hears the song.\n"
+                                   "Takes effect on Play."
+                                 : "No detected tempo to score against");
+  }
+
+  ImGui::SameLine(0.0f, 20.0f);
+  ImGui::SetNextItemWidth(80.0f);
+  if (ImGui::Combo("Grid", &grid_index_, "1/4\0" "1/8\0" "1/16\0") && scorer_) {
+    scorer_->set_subdivision(1 << grid_index_);
+  }
+
+  ImGui::SameLine(0.0f, 20.0f);
+  ImGui::SetNextItemWidth(120.0f);
+  if (ImGui::SliderFloat("Sensitivity", &sensitivity_, 0.0f, 1.0f, "%.2f") && player_) {
+    player_->set_sensitivity(sensitivity_);
+  }
+  ImGui::SameLine();
+  ImGui::PushStyleColor(ImGuiCol_PlotHistogram, kColorLedOn);
+  ImGui::ProgressBar(player_ ? player_->input_level() : 0.0f, ImVec2(70.0f, 0.0f), "");
+  ImGui::PopStyleColor();
+  if (ImGui::IsItemHovered()) {
+    ImGui::SetTooltip("Input level");
+  }
+
+  ImGui::SameLine(0.0f, 20.0f);
+  ImGui::SetNextItemWidth(120.0f);
+  if (ImGui::SliderFloat("Latency", &latency_ms_, 0.0f, 600.0f, "%.0f ms") && scorer_) {
+    scorer_->set_latency_ms(latency_ms_);
+  }
+
+  ImGui::SameLine();
+  const bool can_calibrate = scorer_.has_value() && has_active_session() && !paused_;
+  ImGui::BeginDisabled(!can_calibrate || calibration_.has_value());
+  if (ImGui::Button("Calibrate")) {
+    calibration_.emplace(loaded_buffer_->sample_rate());
+    calibration_spread_ms_.reset();
+    // Calibration plays along with the clicks, so make sure they're on.
+    click_track_enabled_ = true;
+    player_->set_metronome(true);
+  }
+  ImGui::EndDisabled();
+  if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+    ImGui::SetTooltip("While listening, play along with the metronome clicks for %zu beats\n"
+                      "to measure your setup's delay.",
+                      kCalibrationHits);
+  }
+
+  ImGui::Spacing();
+  if (player_ && listen_enabled_ && !player_->listening() && beat_grid_) {
+    ImGui::TextColored(kColorError,
+                       "Couldn't open the audio input. Check System Settings > Privacy & "
+                       "Security > Microphone.");
+  }
+  if (calibration_) {
+    ImGui::TextColored(kColorAccent, "Calibrating: play along with the clicks... %zu/%zu",
+                       calibration_->offsets_ms().size(), kCalibrationHits);
+  } else if (calibration_spread_ms_ && *calibration_spread_ms_ > kUnsteadyLatencyMs) {
+    ImGui::TextColored(kColorError,
+                       "Your setup's delay wobbles by +-%.0f ms, so scores won't be reliable. "
+                       "Bluetooth headphones do that: use wired ones or an audio interface.",
+                       *calibration_spread_ms_);
+  }
+
+  const std::span<const double> offsets =
+      scorer_ ? std::span<const double>(scorer_->offsets_ms()) : std::span<const double>();
+  draw_timing_bar(offsets);
+  ImGui::Spacing();
+
+  if (offsets.empty()) {
+    ImGui::TextColored(kColorTextMuted, listen_enabled_
+                                            ? "Press Play and play along -- your hits show up here."
+                                            : "Tick Listen, wear headphones, and press Play.");
+  } else {
+    const pocket::TimingStats stats = scorer_->stats();
+    if (g_display_font != nullptr) {
+      ImGui::PushFont(g_display_font);
+    }
+    ImGui::TextColored(kColorText, "%s", describe_offset(offsets.back()).c_str());
+    if (g_display_font != nullptr) {
+      ImGui::PopFont();
+    }
+    const char* tendency =
+        stats.mean_ms < -10.0 ? "rushing" : (stats.mean_ms > 10.0 ? "dragging" : "centered");
+    ImGui::TextColored(kColorTextMuted,
+                       "Average %+.0f ms, %s     Consistency +-%.0f ms     On time %.0f%% of %zu hits",
+                       stats.mean_ms, tendency, stats.spread_ms, stats.on_time * 100.0, stats.count);
+    const float reset_x = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - 70.0f;
+    ImGui::TextColored(kColorAccent, "%s", timing_tip(stats));
+    ImGui::SameLine(reset_x);
+    if (ImGui::Button("Reset", ImVec2(70.0f, 0.0f))) {
+      scorer_->reset();
+    }
+  }
+
+  ImGui::EndDisabled();
+  end_card();
+}
+
 void PocketApp::draw() {
+  update_timing();
+
   const ImGuiViewport* viewport = ImGui::GetMainViewport();
   ImGui::SetNextWindowPos(viewport->WorkPos);
   ImGui::SetNextWindowSize(viewport->WorkSize);
@@ -838,6 +1083,7 @@ void PocketApp::draw() {
   if (stop_pressed) {
     player_.reset();
     paused_ = false;
+    calibration_.reset();
   }
 
   ImGui::SameLine(0.0f, 24.0f);
@@ -855,6 +1101,9 @@ void PocketApp::draw() {
     ImGui::Dummy(ImVec2(0.0f, 6.0f));
     ImGui::TextColored(kColorError, "%s", play_error_.c_str());
   }
+
+  ImGui::Dummy(ImVec2(0.0f, kCardGap));
+  draw_trainer();
 
   ImGui::End();
 }
@@ -889,7 +1138,7 @@ int main() {
   glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
   glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
 
-  GLFWwindow* window = glfwCreateWindow(1280, 720, "Pocket", nullptr, nullptr);
+  GLFWwindow* window = glfwCreateWindow(1280, 900, "Pocket", nullptr, nullptr);
   if (window == nullptr) {
     glfwTerminate();
     return 1;

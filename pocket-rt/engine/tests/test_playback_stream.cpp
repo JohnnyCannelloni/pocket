@@ -345,3 +345,88 @@ TEST_CASE("PlaybackStream seek cancels a count-in", "[playback_stream]") {
   CHECK(render(counted, seconds(1.0), 512, 1.0, false) ==
         render(plain, seconds(1.0), 512, 1.0, false));
 }
+
+namespace {
+
+// Renders like render() above, but returns the frames rendered_beats()
+// reported, made absolute.
+std::vector<std::size_t> rendered_beat_frames(PlaybackStream& stream, std::size_t frames,
+                                              double speed, bool metronome,
+                                              std::vector<float>* out = nullptr) {
+  std::vector<float> buffer(frames, 0.0f);
+  std::vector<std::size_t> beat_frames;
+  for (std::size_t done = 0; done < frames; done += 512) {
+    const std::size_t n = std::min<std::size_t>(512, frames - done);
+    stream.render(std::span(buffer).subspan(done, n), speed, metronome);
+    for (const std::size_t frame : stream.rendered_beats()) {
+      beat_frames.push_back(done + frame);
+    }
+  }
+  if (out != nullptr) {
+    *out = std::move(buffer);
+  }
+  return beat_frames;
+}
+
+void check_beats_match_clicks(PlaybackStream& clicked, PlaybackStream& silent, std::size_t frames,
+                              double speed) {
+  std::vector<float> out;
+  const auto with_metronome = rendered_beat_frames(clicked, frames, speed, true, &out);
+  const auto onsets = click_onsets(out);
+
+  // click_onsets() finds the first nonzero sample, and the click's first
+  // sample is 0, so it reads one frame late.
+  REQUIRE(with_metronome.size() == onsets.size());
+  for (std::size_t i = 0; i < onsets.size(); ++i) {
+    CHECK(onsets[i] - with_metronome[i] <= 1);
+  }
+  // The beats are reported the same with the metronome off.
+  CHECK(rendered_beat_frames(silent, frames, speed, false) == with_metronome);
+}
+
+}  // namespace
+
+TEST_CASE("PlaybackStream reports each beat at the frame its click starts", "[playback_stream]") {
+  const AudioBuffer silence(kSampleRate, 1, std::vector<float>(seconds(10.0), 0.0f));
+  const auto beats = beats_every_half_second(0.25, 10.0);
+
+  SECTION("at any speed") {
+    for (const double speed : {1.0, 0.75}) {
+      PlaybackStream clicked(silence);
+      PlaybackStream silent(silence);
+      clicked.set_beats(beats);
+      silent.set_beats(beats);
+      check_beats_match_clicks(clicked, silent, seconds(8.0), speed);
+    }
+  }
+
+  SECTION("across loop wraps") {
+    PlaybackStream clicked(silence);
+    PlaybackStream silent(silence);
+    for (PlaybackStream* stream : {&clicked, &silent}) {
+      stream->set_beats(beats);
+      stream->set_loop(seconds(2.0), seconds(4.0));
+    }
+    check_beats_match_clicks(clicked, silent, seconds(9.0), 1.25);
+  }
+
+  SECTION("through a count-in, without doubling a long intro's beats") {
+    PlaybackStream clicked(silence);
+    PlaybackStream silent(silence);
+    for (PlaybackStream* stream : {&clicked, &silent}) {
+      stream->set_beats(beats);
+      stream->seek(seconds(4.25));  // on a beat, with a long "intro" before it
+      stream->start_count_in(4, 1.0);
+    }
+    // Clicks and beats are 0.5 s apart all the way through: 4 count-in
+    // clicks, then the song's beats.
+    std::vector<float> out;
+    const auto frames = rendered_beat_frames(clicked, seconds(4.0), 1.0, true, &out);
+    REQUIRE(frames.size() == 8);
+    for (std::size_t k = 0; k < frames.size(); ++k) {
+      CHECK(std::abs(static_cast<double>(frames[k]) - static_cast<double>(k * seconds(0.5))) <=
+            kTwoMs);
+    }
+    CHECK(rendered_beat_frames(silent, seconds(4.0), 1.0, false) == frames);
+  }
+}

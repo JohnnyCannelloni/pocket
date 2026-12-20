@@ -3,8 +3,10 @@
 #include <cstddef>
 #include <optional>
 #include <span>
+#include <vector>
 
 #include "pocket/audio_buffer.hpp"
+#include "pocket/timing.hpp"
 
 namespace pocket {
 
@@ -21,10 +23,14 @@ class Player {
  public:
   // `source` must outlive the Player. `beat_seconds` (source time, e.g. from
   // track_beats) is copied and drives the metronome; pass an empty span for
-  // none. Construction can fail (no output device). Returns nullopt rather
-  // than a ParseError -- a device failure isn't a parsing problem.
+  // none. With `listen`, it also opens the default input device and
+  // detects the player's hits on it (see drain_timing); if the input can't
+  // be opened (none, or no permission) it plays without listening -- check
+  // listening(). Construction can fail (no output device). Returns nullopt
+  // rather than a ParseError -- a device failure isn't a parsing problem.
   [[nodiscard]] static std::optional<Player> create(const AudioBuffer& source,
-                                                    std::span<const double> beat_seconds);
+                                                    std::span<const double> beat_seconds,
+                                                    bool listen);
 
   ~Player();
 
@@ -67,6 +73,20 @@ class Player {
   // Source frame being heard -- an index into the buffer passed to
   // create(), whatever the speed.
   [[nodiscard]] std::size_t position_frames() const noexcept;
+
+  // True if create() got the input device it was asked to listen on.
+  [[nodiscard]] bool listening() const noexcept;
+
+  // Hit detection sensitivity, 0..1 (see OnsetDetector). Default 0.5.
+  void set_sensitivity(float sensitivity);
+
+  // Appends every beat heard and hit detected since the last call, timed on
+  // one clock (see TimingEvent) -- feed them to a TimingScorer. Beats come in
+  // order and hits come in order. UI thread only.
+  void drain_timing(std::vector<TimingEvent>& out);
+
+  // Recent input peak, 0..1, for a level meter. 0 when not listening.
+  [[nodiscard]] float input_level() const noexcept;
 
  private:
   struct Impl;  // hides ma_device so it doesn't leak into this header

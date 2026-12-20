@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -53,9 +54,15 @@ class PlaybackStream {
   // render() will write.
   [[nodiscard]] std::size_t position() const;
 
+  // Frames in the last render() call's `out` where a beat or count-in click
+  // starts, in order -- whether or not the metronome is on. That's when the
+  // beat is heard, so a caller can time a player's hits against it.
+  [[nodiscard]] std::span<const std::size_t> rendered_beats() const;
+
  private:
   bool produce_hop(double speed, bool metronome);
   void mix_count_in(std::span<float> out);
+  void note_beat(std::size_t frame);
   [[nodiscard]] std::size_t find_click_start(double hop_start, double speed) const;
 
   const AudioBuffer* source_;
@@ -82,6 +89,7 @@ class PlaybackStream {
   std::size_t ready_pos_ = 0;
   double ready_source_ = 0.0;  // nominal source frame of ready_[0]
   double ready_speed_ = 1.0;
+  std::size_t ready_beat_ = 0;  // frame in ready_ where a beat starts, or hop_ for none
 
   double next_pos_ = 0.0;  // nominal source frame of the next window
   std::size_t prev_offset_ = 0;
@@ -103,6 +111,12 @@ class PlaybackStream {
   double next_count_click_ = 0.0;
   double count_interval_ = 0.0;
   std::size_t count_click_pos_ = 0;  // own cursor, so it never fights the metronome's
+
+  // One hop holds at most one beat, so even a large render() call stays well
+  // under this; any beyond it are dropped rather than allocated for.
+  static constexpr std::size_t kMaxRenderedBeats = 64;
+  std::array<std::size_t, kMaxRenderedBeats> rendered_beats_{};
+  std::size_t rendered_beat_count_ = 0;
 };
 
 }  // namespace pocket

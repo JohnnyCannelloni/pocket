@@ -98,7 +98,7 @@ int main(int argc, char** argv) {
     buffer = pocket::wsola_stretch(*buffer, *speed);
   }
 
-  auto player = pocket::Player::create(*buffer, {});
+  auto player = pocket::Player::create(*buffer, {}, false);
   if (!player) {
     std::cerr << "pocket-rt: could not open audio output device\n";
     return 1;

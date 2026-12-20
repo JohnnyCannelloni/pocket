@@ -37,7 +37,7 @@ merge-base against main → `cp` changed files into the real tree → build →
 ctest → verify by hand → commit → push. Remove finished worktrees *and* their
 `worktree-agent-*` branches afterwards (16 had piled up by Dec 2026).
 
-**Status as of 2026-12-19:**
+**Status as of 2026-12-20:**
 - Working and confirmed by the user's ear ("works amazing"): WAV(16-bit)/MP3
   load, beat tracking (`track_beats` → `BeatGrid`), streaming playback via
   `PlaybackStream` (live WSOLA in the audio callback): live speed, seamless
@@ -46,8 +46,16 @@ ctest → verify by hand → commit → push. Remove finished worktrees *and* th
   Debug (ASan) can drop out — use `build_release` for listening.
 - Segment re-stretch feature removed (user didn't need it). trim/concat stay in
   the engine, unused by the UI.
-- Not started: the timing scorer (needs MIDI-timestamp ↔ playback-time link,
-  latency compensation; guitarists need audio input, which doesn't exist).
+- 2026-12-20: Open… file dialog (nativefiledialog-extended) and Count-in
+  checkbox shipped. Timing trainer built (audio input only): duplex miniaudio
+  device, `OnsetDetector`, beats/hits on one output-frame clock through an
+  SPSC ring, `TimingScorer` + `estimate_latency` (circular mean, so delays
+  longer than half a beat work), TRAINER card with Calibrate.
+- User's first trainer test used AirPods Pro and scored nothing: Bluetooth
+  round trip is a few hundred ms and wobbles, and Calibrate then clamped the
+  latency to 0 (fixed). Recommended wired headphones; not yet re-tested by
+  the user. MIDI input (e-kits) offered as a follow-up — it only removes the
+  input-side delay, not Bluetooth output delay.
 - **v1 scope decided 2026-12-19: ship only once the timing trainer is in**
   ("that's the heart of the application"). Packaging/signing come after it.
 - Shipping not done: UI loads the logo from an absolute source-tree path
