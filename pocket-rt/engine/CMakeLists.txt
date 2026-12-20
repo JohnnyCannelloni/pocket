@@ -74,6 +74,8 @@ add_library(pocket_engine STATIC
   src/resample.cpp
   src/wsola.cpp
   src/playback_stream.cpp
+  src/onset_detector.cpp
+  src/timing.cpp
   src/audio_ops.cpp
   src/tempo.cpp
   src/midi_message.cpp
@@ -136,6 +138,8 @@ add_executable(pocket_engine_tests
   tests/test_resample.cpp
   tests/test_wsola.cpp
   tests/test_playback_stream.cpp
+  tests/test_onset_detector.cpp
+  tests/test_timing.cpp
   tests/test_audio_ops.cpp
   tests/test_tempo.cpp
   tests/test_midi_message.cpp)
