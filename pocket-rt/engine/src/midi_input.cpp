@@ -9,9 +9,11 @@
 namespace pocket {
 
 struct MidiInput::Impl {
-  RtMidiIn midi_in;
   std::mutex mutex;
   std::vector<TimestampedNoteEvent> pending;
+  // Last, so it's destroyed first: that closes the port, and on_message must
+  // not run once the mutex and the queue are gone.
+  RtMidiIn midi_in;
 
   // Runs on RtMidi's own capture thread -- never the main thread, never the
   // audio callback. Kept short: parse the bytes, timestamp, lock, push. No
