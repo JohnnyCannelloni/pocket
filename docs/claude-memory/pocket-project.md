@@ -24,8 +24,8 @@ own name, which once caused confusion). Push after committing unless told
 otherwise.
 
 **Layout:** `pocket-rt/engine/` (all audio/DSP/MIDI; public contract is
-`engine/include/pocket/*.hpp` only) and `pocket-rt/ui/` (one file,
-`src/main.cpp`). Each has its own nested `CLAUDE.md`. `pocket-rt/demo/` holds
+`engine/include/pocket/*.hpp` only) and `pocket-rt/ui/` (`main.cpp` window,
+`app.cpp` PocketApp, `widgets.cpp` theme and drawing). Each has its own nested `CLAUDE.md`. `pocket-rt/demo/` holds
 a demo groove MP3.
 
 **Subagents:** `audio-engine` (owns engine/) and `frontend` (owns ui/).
@@ -37,15 +37,19 @@ merge-base against main → `cp` changed files into the real tree → build →
 ctest → verify by hand → commit → push. Remove finished worktrees *and* their
 `worktree-agent-*` branches afterwards (16 had piled up by Dec 2026).
 
-**Status as of 2026-12-20:**
+**Status as of 2026-12-21:**
 - Working and confirmed by the user's ear ("works amazing"): WAV(16-bit)/MP3
   load, beat tracking (`track_beats` → `BeatGrid`), streaming playback via
   `PlaybackStream` (live WSOLA in the audio callback): live speed, seamless
   section loop (drag on waveform + Loop checkbox), live metronome on tracked
   beats, Play/Pause/Stop. Release build: ~0.02 ms per 512-frame render.
   Debug (ASan) can drop out — use `build_release` for listening.
-- Segment re-stretch feature removed (user didn't need it). trim/concat stay in
-  the engine, unused by the UI.
+- 2026-12-21 cleanup at the user's request ("simplify, more down to earth"):
+  removed unused engine code (trim/concat, resample, offline WSOLA and click
+  track, `detect_tempo_bpm`, `write_file`, `Player::restart`), split the UI,
+  rewrote the README. MIDI input kept: user hasn't decided on it.
+  Then moved all resources to RAII and fixed a MidiInput shutdown crash.
+  User re-tested the trainer afterwards: works.
 - 2026-12-20: Open… file dialog (nativefiledialog-extended) and Count-in
   checkbox shipped. Timing trainer built (audio input only): duplex miniaudio
   device, `OnsetDetector`, beats/hits on one output-frame clock through an
@@ -53,13 +57,12 @@ ctest → verify by hand → commit → push. Remove finished worktrees *and* th
   longer than half a beat work), TRAINER card with Calibrate.
 - User's first trainer test used AirPods Pro and scored nothing: Bluetooth
   round trip is a few hundred ms and wobbles, and Calibrate then clamped the
-  latency to 0 (fixed). Recommended wired headphones; not yet re-tested by
-  the user. MIDI input (e-kits) offered as a follow-up — it only removes the
+  latency to 0 (fixed). Confirmed by the user on wired headphones
+  2026-12-21: "works good". MIDI input (e-kits) offered as a follow-up — it only removes the
   input-side delay, not Bluetooth output delay.
 - **v1 scope decided 2026-12-19: ship only once the timing trainer is in**
   ("that's the heart of the application"). Packaging/signing come after it.
 - Shipping not done: UI loads the logo from an absolute source-tree path
   (`POCKET_UI_ASSETS_DIR`), no .app bundle, no code signing. User hasn't yet
   said what v1 includes or how it's distributed.
-- Known: ~8 ms late click at 0.75× was measured with the old offline
-  pipeline; not re-measured with streaming.
+- Known: at the default 1280x900 window the TRAINER card is below the fold.
