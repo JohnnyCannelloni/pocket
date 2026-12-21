@@ -1,9 +1,6 @@
 #pragma once
 
-// Internal helper, not part of pocket's public API -- lives in src/, not
-// include/pocket/. Shared by riff.cpp (chunk sizes) and wav.cpp (fmt chunk
-// fields), which is what justifies pulling it out at all: two real callers,
-// not a preemptive one.
+// Little-endian reads, shared by riff.cpp and wav.cpp.
 
 #include <cstddef>
 #include <cstdint>

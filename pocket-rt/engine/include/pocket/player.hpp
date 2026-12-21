@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -16,9 +17,6 @@ namespace pocket {
 //
 // The setters below are lock-free and meant for the UI thread; the audio
 // callback picks each change up at its next block (a few ms).
-//
-// Rule of 5, not Rule of 0: this owns a real OS resource (an open audio
-// device), so copy is deleted and move is hand-written.
 class Player {
  public:
   // `source` must outlive the Player. `beat_seconds` (source time, e.g. from
@@ -26,30 +24,23 @@ class Player {
   // none. With `listen`, it also opens the default input device and
   // detects the player's hits on it (see drain_timing); if the input can't
   // be opened (none, or no permission) it plays without listening -- check
-  // listening(). Construction can fail (no output device). Returns nullopt
-  // rather than a ParseError -- a device failure isn't a parsing problem.
+  // listening(). Returns nullopt if there's no output device.
   [[nodiscard]] static std::optional<Player> create(const AudioBuffer& source,
                                                     std::span<const double> beat_seconds,
                                                     bool listen);
+  static std::optional<Player> create(const AudioBuffer&& temporary, std::span<const double>,
+                                      bool) = delete;
 
   ~Player();
 
-  Player(const Player&) = delete;
-  Player& operator=(const Player&) = delete;
-  Player(Player&& other) noexcept;
-  Player& operator=(Player&& other) noexcept;
+  Player(Player&&) noexcept;
+  Player& operator=(Player&&) noexcept;
 
   void start();
 
-  // Stops the device without resetting playback position: the position
-  // lives in Impl, not the device, so resume() continues from exactly where
-  // pause() left off.
+  // resume() continues from exactly where pause() stopped.
   void pause();
   void resume();
-
-  // Rewinds to the beginning -- or to the loop start while a loop is set --
-  // without changing whether the device is running.
-  void restart();
 
   // Plays `beats` count-in clicks before playback continues (see
   // PlaybackStream::start_count_in). Call it before start() or resume().
@@ -90,9 +81,9 @@ class Player {
 
  private:
   struct Impl;  // hides ma_device so it doesn't leak into this header
-  explicit Player(Impl* impl) noexcept : impl_(impl) {}
+  explicit Player(std::unique_ptr<Impl> impl);
 
-  Impl* impl_;
+  std::unique_ptr<Impl> impl_;
 };
 
 }  // namespace pocket

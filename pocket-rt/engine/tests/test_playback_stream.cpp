@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -64,6 +65,14 @@ std::size_t longest_quiet_run(std::span<const float> samples, float threshold) {
   return longest;
 }
 
+double rms(std::span<const float> samples) {
+  double sum = 0.0;
+  for (const float s : samples) {
+    sum += static_cast<double>(s) * static_cast<double>(s);
+  }
+  return std::sqrt(sum / static_cast<double>(samples.size()));
+}
+
 // Frames where a click starts in otherwise silent output: the first nonzero
 // sample after at least 10 ms of silence.
 std::vector<std::size_t> click_onsets(std::span<const float> samples) {
@@ -105,6 +114,58 @@ TEST_CASE("PlaybackStream advances position at the requested speed", "[playback_
     const double expected = speed * static_cast<double>(frames);
     CHECK(std::abs(static_cast<double>(stream.position()) - expected) <
           static_cast<double>(kWindowFrames));
+  }
+}
+
+TEST_CASE("PlaybackStream changes a song's length, not its pitch or level", "[playback_stream]") {
+  const AudioBuffer tone = sine_tone(220.0, seconds(2.0));
+  for (const double speed : {0.5, 0.75, 1.0, 1.25, 2.0}) {
+    PlaybackStream stream(tone);
+    const auto out = render(stream, seconds(5.0), 512, speed, false);
+
+    // Rounded up to whole 10 ms hops.
+    CHECK(static_cast<double>(out.size()) == Catch::Approx(2.0 / speed * kSampleRate).margin(882));
+
+    // Away from the very ends: 0.5 / sqrt(2) RMS, and 220 upward zero
+    // crossings a second.
+    const auto middle = std::span<const float>(out).subspan(seconds(0.2), seconds(0.5));
+    CHECK(rms(middle) == Catch::Approx(0.5 / std::numbers::sqrt2).margin(0.02));
+    int crossings = 0;
+    for (std::size_t i = 1; i < middle.size(); ++i) {
+      crossings += middle[i - 1] < 0.0f && middle[i] >= 0.0f ? 1 : 0;
+    }
+    CHECK(std::abs(crossings - 110) <= 2);
+  }
+}
+
+TEST_CASE("PlaybackStream keeps stereo channels apart", "[playback_stream]") {
+  // Tone on the left, silence on the right.
+  const AudioBuffer mono = sine_tone(220.0, seconds(1.0));
+  std::vector<float> interleaved(mono.frame_count() * 2, 0.0f);
+  for (std::size_t i = 0; i < mono.frame_count(); ++i) {
+    interleaved[i * 2] = mono.samples()[i];
+  }
+  const AudioBuffer stereo(kSampleRate, 2, interleaved);
+  PlaybackStream stream(stereo);
+
+  std::vector<float> out(seconds(0.5) * 2);
+  REQUIRE(stream.render(out, 1.5, false) == seconds(0.5));
+
+  float left = 0.0f;
+  float right = 0.0f;
+  for (std::size_t i = 0; i < out.size(); i += 2) {
+    left = std::max(left, std::abs(out[i]));
+    right = std::max(right, std::abs(out[i + 1]));
+  }
+  CHECK(left > 0.4f);
+  CHECK(right == 0.0f);
+}
+
+TEST_CASE("PlaybackStream handles sources shorter than one window", "[playback_stream]") {
+  for (const std::size_t frames : {std::size_t{0}, std::size_t{1}, std::size_t{100}}) {
+    const AudioBuffer tiny = sine_tone(220.0, frames);
+    PlaybackStream stream(tiny);
+    CHECK(render(stream, 1000, 64, 0.5, false).size() < 1000);  // ends, without crashing
   }
 }
 
@@ -272,14 +333,6 @@ std::vector<double> half_second_beats() {
     beats.push_back(t);
   }
   return beats;
-}
-
-double rms(std::span<const float> samples) {
-  double sum = 0.0;
-  for (const float s : samples) {
-    sum += static_cast<double>(s) * static_cast<double>(s);
-  }
-  return std::sqrt(sum / static_cast<double>(samples.size()));
 }
 
 }  // namespace

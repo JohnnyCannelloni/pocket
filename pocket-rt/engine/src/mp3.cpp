@@ -1,17 +1,7 @@
 #include "pocket/mp3.hpp"
 
-// dr_mp3 is a single-header, STB-style C library: this is the one
-// translation unit where DR_MP3_IMPLEMENTATION is defined, generating the
-// actual decoder. DR_MP3_NO_STDIO drops its file-path API -- we only ever
-// decode bytes already read into memory by pocket::read_file, matching
-// parse_wav's shape.
-//
-// The header is C, compiled here under our -Wall -Wextra -Wpedantic -Wshadow
-// -Wconversion -Wsign-conversion -Werror flags, and it is not warning-clean
-// under those (implicit int/float narrowing and signedness changes
-// throughout its bit-reading internals). Silencing that is scoped to just
-// this #include, not the whole file, so -Werror still applies in full to the
-// wrapper code below.
+// This is the one file that compiles dr_mp3's implementation. It isn't
+// warning-clean under our flags, so a few are silenced for this include only.
 #define DR_MP3_NO_STDIO
 #define DR_MP3_IMPLEMENTATION
 #if defined(__clang__)
@@ -26,22 +16,31 @@
 #endif
 
 #include <cstdint>
+#include <memory>
+#include <utility>
 #include <vector>
 
 namespace pocket {
 
+namespace {
+
+struct Mp3Free {
+  void operator()(float* frames) const { drmp3_free(frames, nullptr); }
+};
+
+}  // namespace
+
 Result<AudioBuffer> parse_mp3(std::span<const std::byte> bytes) {
   drmp3_config config{};
   drmp3_uint64 frame_count = 0;
-  float* frames = drmp3_open_memory_and_read_pcm_frames_f32(bytes.data(), bytes.size(), &config,
-                                                              &frame_count, nullptr);
+  const std::unique_ptr<float, Mp3Free> frames(drmp3_open_memory_and_read_pcm_frames_f32(
+      bytes.data(), bytes.size(), &config, &frame_count, nullptr));
   if (frames == nullptr) {
     return ParseError::UnsupportedFormat;
   }
 
   const auto sample_count = static_cast<std::size_t>(frame_count) * config.channels;
-  std::vector<float> samples(frames, frames + sample_count);
-  drmp3_free(frames, nullptr);
+  std::vector<float> samples(frames.get(), frames.get() + sample_count);
 
   return AudioBuffer(static_cast<std::uint32_t>(config.sampleRate),
                       static_cast<std::uint16_t>(config.channels), std::move(samples));

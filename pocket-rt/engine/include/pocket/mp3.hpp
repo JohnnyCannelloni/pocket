@@ -8,11 +8,8 @@
 
 namespace pocket {
 
-// Parses a complete MP3 file already in memory via dr_mp3. Decoded straight
-// to float PCM -- dr_mp3 works in the float/MDCT domain internally
-// regardless of the requested output format, so asking for f32 avoids an
-// unnecessary (and lossy) int16 round-trip. dr_mp3's f32 conversion divides
-// by 32768, so samples land in [-1, 1], matching AudioBuffer's contract.
+// Parses a complete MP3 file already in memory, using dr_mp3. Decodes
+// straight to float, which avoids a lossy trip through int16.
 [[nodiscard]] Result<AudioBuffer> parse_mp3(std::span<const std::byte> bytes);
 
 }  // namespace pocket

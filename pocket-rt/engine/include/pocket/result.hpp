@@ -7,9 +7,7 @@
 
 namespace pocket {
 
-// Either a T or the ParseError that explains why there isn't one. Header-only:
-// it's a thin, always-inlined wrapper over std::variant, not real logic, so
-// there's nothing to put in a .cpp.
+// Either a T or the ParseError that explains why there isn't one.
 template <typename T>
 class Result {
  public:
@@ -21,15 +19,12 @@ class Result {
   [[nodiscard]] bool ok() const noexcept { return std::holds_alternative<T>(data_); }
   explicit operator bool() const noexcept { return ok(); }
 
-  // Precondition: ok(). Calling this after a failed result is a programmer
-  // error, not a parse failure -- std::get throws std::bad_variant_access,
-  // deliberately not folded into ParseError.
+  // Precondition: ok(). Otherwise std::get throws std::bad_variant_access.
   [[nodiscard]] const T& value() const& { return std::get<T>(data_); }
   [[nodiscard]] T& value() & { return std::get<T>(data_); }
   [[nodiscard]] T&& value() && { return std::get<T>(std::move(data_)); }
 
-  // Precondition: !ok(). Same std::get, same contract as value() above --
-  // not noexcept, for the same reason.
+  // Precondition: !ok().
   [[nodiscard]] ParseError error() const { return std::get<ParseError>(data_); }
 
  private:

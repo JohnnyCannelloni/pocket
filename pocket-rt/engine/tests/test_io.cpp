@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <fstream>
 #include <vector>
 
 #include "pocket/error.hpp"
@@ -17,12 +18,13 @@ std::filesystem::path temp_path(const char* name) {
 
 }  // namespace
 
-TEST_CASE("write_file then read_file round-trips the same bytes", "[io]") {
+TEST_CASE("read_file returns the file's exact bytes", "[io]") {
   const auto path = temp_path("pocket_io_test.bin");
   const std::vector<std::byte> original{std::byte{1}, std::byte{2}, std::byte{3}, std::byte{255}};
 
-  const auto write_result = pocket::write_file(path, original);
-  REQUIRE(write_result.ok());
+  std::ofstream(path, std::ios::binary)
+      .write(reinterpret_cast<const char*>(original.data()),
+             static_cast<std::streamsize>(original.size()));
 
   const auto read_result = pocket::read_file(path);
   REQUIRE(read_result.ok());

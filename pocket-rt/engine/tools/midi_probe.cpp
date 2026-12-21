@@ -1,15 +1,13 @@
-// Manual test, not run by ctest: lists MIDI input ports and prints
-// timestamped note events for a fixed window. There is no MIDI hardware in
-// CI or in this dev environment, so this only proves the code compiles,
-// links, and doesn't crash or hang with zero ports -- a human with a real
-// MIDI controller needs to run this and confirm events actually show up.
+// Lists MIDI input ports, then prints note events for ten seconds. A manual
+// test: it needs a real MIDI device plugged in.
+#include <charconv>
 #include <chrono>
 #include <cstddef>
-#include <cstdlib>
 #include <iostream>
 #include <ostream>
 #include <span>
 #include <string_view>
+#include <system_error>
 #include <thread>
 
 #include "pocket/midi_input.hpp"
@@ -30,7 +28,12 @@ int main(int argc, char** argv) {
 
   unsigned int port_number = 0;
   if (args.size() >= 2) {
-    port_number = static_cast<unsigned int>(std::atoi(args[1]));
+    const std::string_view text = args[1];
+    const auto parsed = std::from_chars(text.data(), text.data() + text.size(), port_number);
+    if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size()) {
+      std::cerr << "'" << text << "' is not a port number\n";
+      return 2;
+    }
   }
 
   auto midi = pocket::MidiInput::open(port_number);

@@ -15,10 +15,7 @@ struct MidiInput::Impl {
   // not run once the mutex and the queue are gone.
   RtMidiIn midi_in;
 
-  // Runs on RtMidi's own capture thread -- never the main thread, never the
-  // audio callback. Kept short: parse the bytes, timestamp, lock, push. No
-  // allocation happens under the lock, but this thread has no real-time
-  // deadline to protect anyway (see the class comment).
+  // Runs on RtMidi's own thread.
   static void on_message(double /*delta_seconds*/, std::vector<unsigned char>* message,
                           void* user_data) {
     if (message == nullptr) {
@@ -59,24 +56,17 @@ std::optional<MidiInput> MidiInput::open(unsigned int port_number) {
     }
     impl->midi_in.setCallback(&Impl::on_message, impl.get());
     impl->midi_in.openPort(port_number);
-    return MidiInput(impl.release());
+    return MidiInput(std::move(impl));
   } catch (const RtMidiError&) {
     return std::nullopt;
   }
 }
 
-MidiInput::~MidiInput() { delete impl_; }
-
-MidiInput::MidiInput(MidiInput&& other) noexcept : impl_(other.impl_) { other.impl_ = nullptr; }
-
-MidiInput& MidiInput::operator=(MidiInput&& other) noexcept {
-  if (this != &other) {
-    delete impl_;
-    impl_ = other.impl_;
-    other.impl_ = nullptr;
-  }
-  return *this;
-}
+// Out of line because Impl is only complete here.
+MidiInput::MidiInput(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+MidiInput::~MidiInput() = default;
+MidiInput::MidiInput(MidiInput&&) noexcept = default;
+MidiInput& MidiInput::operator=(MidiInput&&) noexcept = default;
 
 std::vector<TimestampedNoteEvent> MidiInput::poll() {
   const std::lock_guard<std::mutex> lock(impl_->mutex);

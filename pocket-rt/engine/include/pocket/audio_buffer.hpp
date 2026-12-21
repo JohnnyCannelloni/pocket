@@ -8,11 +8,7 @@
 namespace pocket {
 
 // Decoded PCM samples (float, normalized to [-1, 1]) plus the metadata to
-// interpret them. Rule of 0 -- std::vector already manages the storage.
-//
-// float, not int16_t: feeds resampling/mixing math that's awkward in
-// fixed-point. Filled once at load time; the real-time audio callback
-// never touches this directly, only preallocated buffers fed from it.
+// interpret them. Filled once at load time, then only read during playback.
 class AudioBuffer {
  public:
   AudioBuffer(std::uint32_t sample_rate, std::uint16_t channel_count,

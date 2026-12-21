@@ -5,12 +5,11 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 #include <span>
 #include <vector>
-
-#include "click.hpp"
 
 namespace pocket {
 
@@ -32,6 +31,25 @@ constexpr double kOverlapRatio = 0.5;
 // musical fundamentals without drifting far enough to noticeably change the
 // requested stretch factor.
 constexpr double kToleranceRatio = 0.5;
+
+// The metronome click: a short 1 kHz tick. The decay reaches near-silence by
+// the end, so cutting it off there isn't audible.
+constexpr double kClickFrequencyHz = 1000.0;
+constexpr double kClickSeconds = 0.03;
+constexpr double kClickDecaySeconds = kClickSeconds / 5.0;
+constexpr float kClickAmplitude = 0.5f;
+
+std::vector<float> synthesize_click(std::uint32_t sample_rate) {
+  std::vector<float> click(
+      static_cast<std::size_t>(kClickSeconds * static_cast<double>(sample_rate)));
+  for (std::size_t i = 0; i < click.size(); ++i) {
+    const double t = static_cast<double>(i) / static_cast<double>(sample_rate);
+    const double envelope = std::exp(-t / kClickDecaySeconds);
+    const double wave = std::sin(2.0 * std::numbers::pi * kClickFrequencyHz * t);
+    click[i] = static_cast<float>(kClickAmplitude * envelope * wave);
+  }
+  return click;
+}
 
 std::vector<float> hann_window(std::size_t n) {
   std::vector<float> window(n);
@@ -131,7 +149,7 @@ PlaybackStream::PlaybackStream(const AudioBuffer& source)
   weight_.assign(window_, 0.0f);
   ready_.assign(hop_ * channels_, 0.0f);
 
-  click_ = detail::synthesize_click(source.sample_rate());
+  click_ = synthesize_click(source.sample_rate());
   click_pos_ = click_.size();
   count_click_pos_ = click_.size();
 }

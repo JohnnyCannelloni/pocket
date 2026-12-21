@@ -1,6 +1,11 @@
 # pocket-rt/engine
 
-Audio I/O, DSP, WAV parsing, file I/O, error handling -- and, going forward, MIDI input and timing analysis.
+File loading (WAV, MP3), playback, beat tracking, hit detection and timing scores.
+
+- `PlaybackStream` is the core: it changes speed without changing pitch, loops, clicks the metronome and counts in, one 10 ms hop at a time.
+- `Player` runs it in the audio callback. It also listens on the input (`OnsetDetector`) when asked to.
+- `track_beats` finds the song's beats. `TimingScorer` compares hits with them, on the UI thread.
+- `MidiInput` works but the app doesn't use it yet.
 
 ## Boundary
 
@@ -10,7 +15,7 @@ Changing a signature in `include/pocket/*.hpp` is a breaking change for the UI s
 
 ## Real-time constraints
 
-`Player::Impl::data_callback` in `src/player.cpp` (and anything it calls) runs on the audio thread -- that includes `PlaybackStream::render` and friends: no allocation, no locks (controls arrive through the atomics in `Impl`), no logging, no syscalls, no exceptions -- see the root `CLAUDE.md`. Everything else here (parsing, DSP transforms like `resample_speed`/`add_click_track`, file I/O) runs off that thread and has no such constraint.
+`Player::Impl::data_callback` in `src/player.cpp` (and anything it calls) runs on the audio thread -- that includes `PlaybackStream::render` and friends: no allocation, no locks (controls arrive through the atomics in `Impl`), no logging, no syscalls, no exceptions -- see the root `CLAUDE.md`. Everything else here (file loading, `track_beats`, `TimingScorer`) runs off that thread and has no such constraint.
 
 ## Build and test independently
 

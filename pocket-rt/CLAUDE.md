@@ -2,7 +2,7 @@
 
 The real-time practice trainer: engine + GUI, as two independent subprojects, each with its own owner and its own `CLAUDE.md`:
 
-- [`engine/`](engine/CLAUDE.md) -- audio I/O, DSP, WAV parsing, MIDI, timing analysis.
+- [`engine/`](engine/CLAUDE.md) -- file loading, playback, beat tracking, hit detection and timing scores.
 - [`ui/`](ui/CLAUDE.md) -- Dear ImGui + GLFW frontend.
 
 ## The boundary

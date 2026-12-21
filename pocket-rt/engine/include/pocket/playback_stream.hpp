@@ -9,9 +9,12 @@
 
 namespace pocket {
 
-// Streams a source buffer through WSOLA time-stretching (see wsola.hpp), one
-// 10 ms hop at a time, so speed, loop and metronome can change while it
-// plays instead of re-rendering the whole song up front.
+// Changes a song's speed without changing its pitch, live: speed, loop and
+// metronome can all change while it plays.
+//
+// It uses WSOLA: 20 ms windows of the source are overlapped every 10 ms (one
+// hop), and each window is nudged by a few ms to where it best lines up with
+// the one before, which avoids clicks and buzzing at the joins.
 //
 // All allocation happens in the constructor and set_beats(). render(),
 // seek(), set_loop(), clear_loop() and position() never allocate, lock, log
@@ -21,6 +24,7 @@ class PlaybackStream {
  public:
   // Keeps a pointer to `source`, which must outlive the stream.
   explicit PlaybackStream(const AudioBuffer& source);
+  explicit PlaybackStream(const AudioBuffer&& temporary) = delete;
 
   // Beat times in source seconds (e.g. from track_beats) for the metronome.
   // Copies, so call it before playback starts, not from the audio thread.

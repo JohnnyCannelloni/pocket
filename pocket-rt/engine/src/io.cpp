@@ -26,20 +26,4 @@ Result<std::vector<std::byte>> read_file(const std::filesystem::path& path) {
   return bytes;
 }
 
-Result<std::monostate> write_file(const std::filesystem::path& path,
-                                   std::span<const std::byte> bytes) {
-  std::ofstream file(path, std::ios::binary | std::ios::trunc);
-  if (!file) {
-    return ParseError::IoError;
-  }
-  if (!bytes.empty()) {
-    file.write(reinterpret_cast<const char*>(bytes.data()),
-               static_cast<std::streamsize>(bytes.size()));
-    if (!file) {
-      return ParseError::IoError;
-    }
-  }
-  return std::monostate{};
-}
-
 }  // namespace pocket

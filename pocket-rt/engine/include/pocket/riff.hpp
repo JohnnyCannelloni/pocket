@@ -17,8 +17,7 @@ struct WavChunks {
 
 // Validates the RIFF/WAVE container and locates the 'fmt ' and 'data'
 // sub-chunks, skipping over anything else (LIST, fact, ...) along the way.
-// Does no format-specific validation -- whether fmt describes 16-bit PCM is
-// a later increment's problem.
+// Doesn't check the format itself; parse_wav does that.
 [[nodiscard]] Result<WavChunks> find_chunks(std::span<const std::byte> bytes);
 
 }  // namespace pocket

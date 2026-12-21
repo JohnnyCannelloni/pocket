@@ -5,12 +5,11 @@
 #include <cstddef>
 #include <cstdint>
 #include <numbers>
-#include <optional>
 #include <random>
+#include <utility>
 #include <vector>
 
 #include "pocket/audio_buffer.hpp"
-#include "pocket/click_track.hpp"
 #include "pocket/tempo.hpp"
 
 using pocket::AudioBuffer;
@@ -31,7 +30,7 @@ bool within_tolerance(double detected, double expected) {
 
 // A continuous tone gated by a fast-attack, exponentially-decaying envelope
 // retriggered every beat -- a tremolo/gate effect, distinct from
-// add_click_track's near-silent-between-clicks percussion. Deliberately has
+// click_train's near-silent-between-clicks percussion. Deliberately has
 // a sharp attack rather than a smooth swell: the detector's onset function
 // (see tempo.cpp) responds to *rising* energy, so a signal that never has a
 // clear rise -- e.g. a plain sine amplitude modulator, which swells and
@@ -50,13 +49,6 @@ std::vector<float> gated_tone(double tone_hz, double beat_hz, std::size_t frame_
     samples[i] = static_cast<float>(envelope * carrier);
   }
   return samples;
-}
-
-// Clicks at exactly `beats` (seconds) on `duration_seconds` of silence.
-AudioBuffer click_train(const std::vector<double>& beats, double duration_seconds) {
-  const auto frames = static_cast<std::size_t>(duration_seconds * kSampleRate);
-  const AudioBuffer silence(kSampleRate, 1, std::vector<float>(frames, 0.0f));
-  return pocket::add_click_track(silence, beats);
 }
 
 // Beat times from `first` up to `duration`, spaced by `interval(t)`.
@@ -86,6 +78,22 @@ void mix_at(std::vector<float>& out, const std::vector<float>& sound, double sec
   }
 }
 
+// Clicks (30 ms of decaying 1 kHz) at exactly `beats` (seconds) on
+// `duration_seconds` of silence.
+AudioBuffer click_train(const std::vector<double>& beats, double duration_seconds) {
+  std::vector<float> click(kSampleRate * 3 / 100);
+  for (std::size_t i = 0; i < click.size(); ++i) {
+    const double t = static_cast<double>(i) / kSampleRate;
+    click[i] =
+        static_cast<float>(0.5 * std::exp(-t / 0.006) * std::sin(2.0 * std::numbers::pi * 1000.0 * t));
+  }
+  std::vector<float> out(static_cast<std::size_t>(duration_seconds * kSampleRate), 0.0f);
+  for (const double beat : beats) {
+    mix_at(out, click, beat);
+  }
+  return AudioBuffer(kSampleRate, 1, std::move(out));
+}
+
 // A decaying hit: a pitch-swept sine (kick), noise (snare/hat), or both.
 std::vector<float> drum_hit(double duration, double decay, double start_hz, double end_hz,
                             double tone_gain, double noise_gain, std::uint32_t seed) {
@@ -106,73 +114,28 @@ std::vector<float> drum_hit(double duration, double decay, double start_hz, doub
 
 }  // namespace
 
-TEST_CASE("detect_tempo_bpm recovers the tempo of a click train", "[tempo]") {
-  constexpr double kBpm = 120.0;
-  constexpr std::size_t kDurationFrames = kSampleRate * 8;  // 8s -> 16 beats at 120 BPM
+TEST_CASE("track_beats recovers the tempo of a click train", "[tempo]") {
+  for (const double bpm : {90.0, 120.0}) {
+    std::vector<double> beats;
+    for (double t = 0.0; t < 8.0; t += 60.0 / bpm) {
+      beats.push_back(t);
+    }
 
-  const AudioBuffer silence(kSampleRate, 1, std::vector<float>(kDurationFrames, 0.0f));
-  const auto clicks = pocket::add_click_track(silence, kBpm);
+    const auto grid = pocket::track_beats(click_train(beats, 8.0));
 
-  const auto detected = pocket::detect_tempo_bpm(clicks);
-
-  REQUIRE(detected.has_value());
-  CHECK(within_tolerance(*detected, kBpm));
+    REQUIRE(grid.has_value());
+    CHECK(within_tolerance(grid->bpm, bpm));
+  }
 }
 
-TEST_CASE("detect_tempo_bpm recovers a different click-train tempo", "[tempo]") {
-  constexpr double kBpm = 90.0;
-  constexpr std::size_t kDurationFrames = kSampleRate * 8;
-
-  const AudioBuffer silence(kSampleRate, 1, std::vector<float>(kDurationFrames, 0.0f));
-  const auto clicks = pocket::add_click_track(silence, kBpm);
-
-  const auto detected = pocket::detect_tempo_bpm(clicks);
-
-  REQUIRE(detected.has_value());
-  CHECK(within_tolerance(*detected, kBpm));
-}
-
-TEST_CASE("detect_tempo_bpm recovers the tempo of a gated tone", "[tempo]") {
+TEST_CASE("track_beats recovers the tempo of a gated tone", "[tempo]") {
   constexpr double kBpm = 100.0;
-  constexpr double kBeatHz = kBpm / 60.0;
-  constexpr std::size_t kDurationFrames = kSampleRate * 8;
+  const AudioBuffer buf(kSampleRate, 1, gated_tone(440.0, kBpm / 60.0, kSampleRate * 8));
 
-  const AudioBuffer buf(kSampleRate, 1, gated_tone(440.0, kBeatHz, kDurationFrames));
+  const auto grid = pocket::track_beats(buf);
 
-  const auto detected = pocket::detect_tempo_bpm(buf);
-
-  REQUIRE(detected.has_value());
-  CHECK(within_tolerance(*detected, kBpm));
-}
-
-TEST_CASE("detect_tempo_bpm returns nullopt for silence", "[tempo]") {
-  const AudioBuffer silence(kSampleRate, 1, std::vector<float>(kSampleRate * 8, 0.0f));
-
-  CHECK_FALSE(pocket::detect_tempo_bpm(silence).has_value());
-}
-
-TEST_CASE("detect_tempo_bpm returns nullopt for a buffer too short to analyze", "[tempo]") {
-  const AudioBuffer clicks =
-      pocket::add_click_track(AudioBuffer(kSampleRate, 1, std::vector<float>(kSampleRate, 0.0f)),
-                               120.0);  // 1s, under the ~2s floor
-
-  CHECK_FALSE(pocket::detect_tempo_bpm(clicks).has_value());
-}
-
-TEST_CASE("speed_for_target_bpm divides target by source", "[tempo]") {
-  CHECK(pocket::speed_for_target_bpm(120.0, 90.0) == Catch::Approx(0.75));
-  CHECK(pocket::speed_for_target_bpm(90.0, 120.0) == Catch::Approx(120.0 / 90.0));
-  CHECK(pocket::speed_for_target_bpm(120.0, 120.0) == Catch::Approx(1.0));
-}
-
-TEST_CASE("detect_tempo_bpm resolves a non-integer-hop tempo to a fraction of a BPM", "[tempo]") {
-  constexpr double kBpm = 121.3;
-  const auto beats = beat_times(0.37, 60.0, [](double) { return 60.0 / kBpm; });
-
-  const auto detected = pocket::detect_tempo_bpm(click_train(beats, 60.0));
-
-  REQUIRE(detected.has_value());
-  CHECK(*detected == Catch::Approx(kBpm).margin(0.3));
+  REQUIRE(grid.has_value());
+  CHECK(within_tolerance(grid->bpm, kBpm));
 }
 
 TEST_CASE("track_beats places every beat of an off-grid click train", "[tempo]") {
@@ -240,11 +203,8 @@ TEST_CASE("track_beats finds the quarter-note pulse under eighth-note hi-hats", 
   }
   const AudioBuffer drums(kSampleRate, 1, samples);
 
-  const auto detected = pocket::detect_tempo_bpm(drums);
   const auto grid = pocket::track_beats(drums);
 
-  REQUIRE(detected.has_value());
-  CHECK(*detected == Catch::Approx(kBpm).margin(1.0));
   REQUIRE(grid.has_value());
   CHECK(grid->bpm == Catch::Approx(kBpm).margin(1.0));
 }
@@ -256,9 +216,7 @@ TEST_CASE("track_beats returns nullopt for silence", "[tempo]") {
 }
 
 TEST_CASE("track_beats returns nullopt for a buffer too short to analyze", "[tempo]") {
-  const AudioBuffer clicks =
-      pocket::add_click_track(AudioBuffer(kSampleRate, 1, std::vector<float>(kSampleRate, 0.0f)),
-                               120.0);  // 1s, under the ~2s floor
+  const AudioBuffer clicks = click_train({0.0, 0.5}, 1.0);  // under the ~2 s floor
 
   CHECK_FALSE(pocket::track_beats(clicks).has_value());
 }

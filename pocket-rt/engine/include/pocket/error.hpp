@@ -2,12 +2,7 @@
 
 namespace pocket {
 
-// The real ways parsing an audio file fails, not a generic "something went
-// wrong". Each value maps to one message in to_string() and one path through
-// a parser -- NotRiff/NotWave/MissingFmtChunk/MissingDataChunk are WAV
-// container specifics, while UnsupportedFormat and TruncatedFile are shared
-// across formats (WAV, MP3, and an unrecognized file extension in
-// parse_audio_file all report UnsupportedFormat).
+// Why loading an audio file failed. to_string() gives the message to show.
 enum class ParseError {
   IoError,            // file missing, unreadable, or a read/seek failed
   NotRiff,            // first 4 bytes aren't "RIFF"

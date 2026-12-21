@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
+#include <utility>
 
 #include <miniaudio.h>
 
@@ -34,6 +36,9 @@ static_assert(std::atomic<std::size_t>::is_always_lock_free);
 
 struct Player::Impl {
   explicit Impl(const AudioBuffer& source) : stream(source), detector(source.sample_rate()) {}
+  // Stops the callback before anything it uses goes away. Does nothing if
+  // the device never opened.
+  ~Impl() { ma_device_uninit(&device); }
 
   PlaybackStream stream;  // touched only by the audio callback once playing
   OnsetDetector detector;  // likewise
@@ -43,7 +48,6 @@ struct Player::Impl {
   std::atomic<float> speed{1.0f};
   std::atomic<bool> metronome{false};
   std::atomic<std::uint64_t> loop{kNoLoop};
-  std::atomic<bool> restart_pending{false};
   std::atomic<std::size_t> count_in_beats{0};  // 0 = no count-in requested
   std::atomic<float> sensitivity{0.5f};
 
@@ -66,9 +70,6 @@ struct Player::Impl {
   bool listening = false;
   ma_device device{};
 
-  // Member of Impl, not a free function, so it can reach Impl (a private
-  // nested type of Player) without needing outside access to it.
-  //
   // Real-time audio callback: no allocation, no locks, no syscalls -- the
   // stream renders into the device buffer directly, and every control comes
   // in through the atomics above.
@@ -77,8 +78,6 @@ struct Player::Impl {
     auto* impl = static_cast<Impl*>(device->pUserData);
     auto& stream = impl->stream;
 
-    // Loop before seek, so a restart while looping lands on the new loop's
-    // start.
     const std::uint64_t loop = impl->loop.load(std::memory_order_relaxed);
     if (loop != impl->applied_loop) {
       if (loop == kNoLoop) {
@@ -88,9 +87,6 @@ struct Player::Impl {
                         static_cast<std::size_t>(loop & 0xFFFFFFFFu));
       }
       impl->applied_loop = loop;
-    }
-    if (impl->restart_pending.exchange(false, std::memory_order_relaxed)) {
-      stream.seek(0);
     }
     const float speed = impl->speed.load(std::memory_order_relaxed);
     if (const std::size_t beats = impl->count_in_beats.exchange(0, std::memory_order_relaxed)) {
@@ -103,8 +99,7 @@ struct Player::Impl {
 
     const std::size_t written =
         stream.render(out, speed, impl->metronome.load(std::memory_order_relaxed));
-    // Song over mid-callback: pad with silence rather than leaving whatever
-    // garbage was already in the device's output buffer.
+    // Silence after the end of the song.
     std::fill(out.begin() + static_cast<std::ptrdiff_t>(written * channels), out.end(), 0.0f);
 
     impl->position.store(stream.position(), std::memory_order_relaxed);
@@ -145,7 +140,7 @@ struct Player::Impl {
 std::optional<Player> Player::create(const AudioBuffer& source,
                                      std::span<const double> beat_seconds, bool listen) {
   // On the heap so the callback's pUserData stays valid when Player moves.
-  auto* impl = new Impl(source);
+  auto impl = std::make_unique<Impl>(source);
   impl->stream.set_beats(beat_seconds);
 
   const auto open = [&](ma_device_type type) {
@@ -156,57 +151,29 @@ std::optional<Player> Player::create(const AudioBuffer& source,
     config.capture.channels = 1;
     config.sampleRate = source.sample_rate();
     config.dataCallback = Impl::data_callback;
-    config.pUserData = impl;
+    config.pUserData = impl.get();
     return ma_device_init(nullptr, &config, &impl->device) == MA_SUCCESS;
   };
 
   impl->listening = listen && open(ma_device_type_duplex);
   if (!impl->listening && !open(ma_device_type_playback)) {
-    delete impl;
     return std::nullopt;
   }
 
-  return Player(impl);
+  return Player(std::move(impl));
 }
 
-Player::~Player() {
-  if (impl_ != nullptr) {
-    ma_device_uninit(&impl_->device);
-    delete impl_;
-  }
-}
-
-Player::Player(Player&& other) noexcept : impl_(other.impl_) { other.impl_ = nullptr; }
-
-Player& Player::operator=(Player&& other) noexcept {
-  if (this != &other) {
-    if (impl_ != nullptr) {
-      ma_device_uninit(&impl_->device);
-      delete impl_;
-    }
-    impl_ = other.impl_;
-    other.impl_ = nullptr;
-  }
-  return *this;
-}
+// Out of line because Impl is only complete here.
+Player::Player(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+Player::~Player() = default;
+Player::Player(Player&&) noexcept = default;
+Player& Player::operator=(Player&&) noexcept = default;
 
 void Player::start() { ma_device_start(&impl_->device); }
 
 void Player::pause() { ma_device_stop(&impl_->device); }
 
-// Same primitive as start(): ma_device_start on an already-stopped device
-// resumes exactly where it left off, because nothing about stopping the
-// device touches the stream (see Impl::data_callback above).
 void Player::resume() { ma_device_start(&impl_->device); }
-
-// The seek itself happens on the audio thread, the only one that touches
-// the stream, so position_frames() catches up once the device runs again.
-// finished is cleared here so a poll right after restart() doesn't still
-// see the old end of song.
-void Player::restart() {
-  impl_->restart_pending.store(true, std::memory_order_relaxed);
-  impl_->finished.store(false, std::memory_order_relaxed);
-}
 
 void Player::count_in(std::size_t beats) {
   impl_->count_in_beats.store(beats, std::memory_order_relaxed);

@@ -22,10 +22,6 @@ struct NoteEvent {
 // (control change, pitch bend, sysex, ...) or that doesn't look like a valid
 // 3-byte message -- callers ignore what they don't understand rather than
 // treating it as an error.
-//
-// Pure and stateless on purpose: this is the testable half of MIDI input,
-// with zero dependency on RtMidi or any hardware. See MidiInput for the half
-// that actually opens a port.
 [[nodiscard]] std::optional<NoteEvent> parse_midi_message(std::span<const unsigned char> bytes);
 
 }  // namespace pocket

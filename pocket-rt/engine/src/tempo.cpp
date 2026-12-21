@@ -1,7 +1,6 @@
 #include "pocket/tempo.hpp"
 
 #include <algorithm>
-#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -212,18 +211,6 @@ std::vector<std::size_t> dp_beat_hops(std::span<const double> onset, double peri
 
 }  // namespace
 
-std::optional<double> detect_tempo_bpm(const AudioBuffer& buffer) {
-  const auto envelope = onset_envelope(buffer);
-  if (!envelope) {
-    return std::nullopt;
-  }
-  const auto period = estimate_period_hops(envelope->onset, envelope->hop_seconds);
-  if (!period) {
-    return std::nullopt;
-  }
-  return 60.0 / (*period * envelope->hop_seconds);
-}
-
 std::optional<BeatGrid> track_beats(const AudioBuffer& buffer) {
   auto envelope = onset_envelope(buffer);
   if (!envelope) {
@@ -291,11 +278,6 @@ std::optional<BeatGrid> track_beats(const AudioBuffer& buffer) {
   std::nth_element(intervals.begin(), middle, intervals.end());
   grid.bpm = 60.0 / *middle;
   return grid;
-}
-
-double speed_for_target_bpm(double source_bpm, double target_bpm) {
-  assert(source_bpm > 0.0);
-  return target_bpm / source_bpm;
 }
 
 }  // namespace pocket
