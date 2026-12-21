@@ -4,7 +4,7 @@ A practice tool for drummers and guitarists. Load a song, slow it down without
 changing its pitch, play along, and see how far ahead of or behind the beat you
 are, in milliseconds.
 
-Written in C++20 for macOS.
+Written in C++20.
 
 ## What it does
 
