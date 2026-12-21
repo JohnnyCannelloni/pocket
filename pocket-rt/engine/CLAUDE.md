@@ -5,7 +5,7 @@ File loading (WAV, MP3), playback, beat tracking, hit detection and timing score
 - `PlaybackStream` is the core: it changes speed without changing pitch, loops, clicks the metronome and counts in, one 10 ms hop at a time.
 - `Player` runs it in the audio callback. It also listens on the input (`OnsetDetector`) when asked to.
 - `track_beats` finds the song's beats. `TimingScorer` compares hits with them, on the UI thread.
-- `MidiInput` works but the app doesn't use it yet.
+- `MidiInput` stamps notes with the system time. `Player::frame_at` (`StreamClock`) converts that to the clock the beats are on.
 
 ## Boundary
 

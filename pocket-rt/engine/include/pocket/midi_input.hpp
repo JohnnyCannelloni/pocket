@@ -18,8 +18,8 @@ struct TimestampedNoteEvent {
 
 // Captures note-on/note-off events from one hardware MIDI input port.
 //
-// Not used by the app yet: the trainer listens to audio input. Try it with
-// pocket_midi_probe.
+// The trainer scores these notes as hits (see Player::frame_at). To check a
+// device on its own, use pocket_midi_probe.
 //
 // RtMidi delivers messages on its own thread; they wait behind a mutex until
 // poll() drains them. That's fine because the audio thread is never involved.

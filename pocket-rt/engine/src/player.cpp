@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -13,6 +14,7 @@
 
 #include "pocket/onset_detector.hpp"
 #include "pocket/playback_stream.hpp"
+#include "stream_clock.hpp"
 #include "timing_ring.hpp"
 
 namespace pocket {
@@ -35,7 +37,8 @@ static_assert(std::atomic<std::size_t>::is_always_lock_free);
 }  // namespace
 
 struct Player::Impl {
-  explicit Impl(const AudioBuffer& source) : stream(source), detector(source.sample_rate()) {}
+  explicit Impl(const AudioBuffer& source)
+      : stream(source), detector(source.sample_rate()), stream_clock(source.sample_rate()) {}
   // Stops the callback before anything it uses goes away. Does nothing if
   // the device never opened.
   ~Impl() { ma_device_uninit(&device); }
@@ -56,6 +59,7 @@ struct Player::Impl {
   std::atomic<bool> finished{false};
   std::atomic<float> input_level{0.0f};
   detail::TimingRing timing;  // beats and hits, callback to UI thread
+  detail::StreamClock stream_clock;
 
   // Callback-only.
   std::uint64_t applied_loop = kNoLoop;
@@ -77,6 +81,10 @@ struct Player::Impl {
                              ma_uint32 frame_count) {
     auto* impl = static_cast<Impl*>(device->pUserData);
     auto& stream = impl->stream;
+
+    // First, so the time taken below doesn't count. Reading this clock isn't
+    // a syscall on macOS.
+    impl->stream_clock.update(std::chrono::steady_clock::now(), impl->clock);
 
     const std::uint64_t loop = impl->loop.load(std::memory_order_relaxed);
     if (loop != impl->applied_loop) {
@@ -150,6 +158,10 @@ std::optional<Player> Player::create(const AudioBuffer& source,
     config.capture.format = ma_format_f32;
     config.capture.channels = 1;
     config.sampleRate = source.sample_rate();
+    // Without this, miniaudio's extra buffering makes the callback come up to
+    // 10 ms early or late, which StreamClock would have to average out. Only
+    // needed when hits are timed outside the callback.
+    config.noFixedSizedCallback = type == ma_device_type_playback;
     config.dataCallback = Impl::data_callback;
     config.pUserData = impl.get();
     return ma_device_init(nullptr, &config, &impl->device) == MA_SUCCESS;
@@ -173,7 +185,10 @@ void Player::start() { ma_device_start(&impl_->device); }
 
 void Player::pause() { ma_device_stop(&impl_->device); }
 
-void Player::resume() { ma_device_start(&impl_->device); }
+void Player::resume() {
+  impl_->stream_clock.restart();
+  ma_device_start(&impl_->device);
+}
 
 void Player::count_in(std::size_t beats) {
   impl_->count_in_beats.store(beats, std::memory_order_relaxed);
@@ -212,6 +227,11 @@ void Player::drain_timing(std::vector<TimingEvent>& out) {
   while (impl_->timing.pop(event)) {
     out.push_back(event);
   }
+}
+
+std::optional<std::uint64_t> Player::frame_at(
+    std::chrono::steady_clock::time_point time) const noexcept {
+  return impl_->stream_clock.frame_at(time);
 }
 
 float Player::input_level() const noexcept {

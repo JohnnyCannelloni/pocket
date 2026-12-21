@@ -10,6 +10,7 @@
 #include <imgui.h>
 
 #include "pocket/audio_buffer.hpp"
+#include "pocket/midi_input.hpp"
 #include "pocket/player.hpp"
 #include "pocket/tempo.hpp"
 #include "pocket/timing.hpp"
@@ -37,6 +38,9 @@ class PocketApp {
   void load_file(std::string path);
 
  private:
+  // Where the trainer hears you.
+  enum class Input { off, microphone, midi };
+
   // True from Play until the song ends or Stop, including while paused.
   bool has_active_session() const;
   std::span<const double> beats() const;  // empty if no tempo was found
@@ -51,6 +55,9 @@ class PocketApp {
   void apply_loop();
   void set_speed(float speed);
 
+  void select_input(Input input, std::string midi_device = {});
+  void connect_midi();
+  void poll_midi();
   void update_timing();
   void finish_calibration();
 
@@ -60,6 +67,7 @@ class PocketApp {
   void draw_playback();
   void draw_transport();
   void draw_trainer();
+  void draw_input_selector();
   void draw_trainer_controls();
   void draw_trainer_stats();
   void large_text(const ImVec4& color, const char* text);
@@ -92,12 +100,17 @@ class PocketApp {
   float practice_bpm_ = 120.0f;  // always beat_grid_->bpm * speed_
 
   // Trainer
-  bool listen_enabled_ = false;  // read on Play
-  int grid_index_ = 0;           // 1/4, 1/8, 1/16
+  Input input_ = Input::off;  // can't change while playing
+  std::string midi_device_;   // name, when input_ is midi
+  std::optional<pocket::MidiInput> midi_input_;  // nullopt if it isn't connected
+  std::vector<std::string> midi_devices_;        // as listed when the menu opened
+  std::vector<pocket::TimingEvent> midi_hits_;   // reused every frame
+  float midi_level_ = 0.0f;  // last note's velocity, fading out
+  int grid_index_ = 0;       // 1/4, 1/8, 1/16
   float sensitivity_ = 0.5f;
   float latency_ms_ = 0.0f;
-  // Set when Play starts listening, and kept after Stop so the results stay
-  // readable.
+  // Set when Play starts with an input, and kept after Stop so the results
+  // stay readable.
   std::optional<pocket::TimingScorer> scorer_;
   std::optional<pocket::TimingScorer> calibration_;  // set while Calibrate runs
   std::optional<double> calibration_spread_ms_;

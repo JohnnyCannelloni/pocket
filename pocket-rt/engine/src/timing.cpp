@@ -14,7 +14,8 @@ constexpr std::size_t kBeatHistory = 8;
 
 }  // namespace
 
-TimingScorer::TimingScorer(std::uint32_t sample_rate) : sample_rate_(sample_rate) {}
+TimingScorer::TimingScorer(std::uint32_t sample_rate)
+    : sample_rate_(sample_rate), min_hit_gap_(sample_rate / 20) {}
 
 void TimingScorer::set_latency_ms(double latency_ms) {
   latency_frames_ = latency_ms / 1000.0 * sample_rate_;
@@ -33,6 +34,10 @@ void TimingScorer::add(const TimingEvent& event) {
       beats_.pop_front();
     }
   } else {
+    if (last_hit_ && event.frame < *last_hit_ + min_hit_gap_) {
+      return;
+    }
+    last_hit_ = event.frame;
     pending_hits_.push_back(frame - latency_frames_);
   }
   score_pending();
@@ -107,7 +112,7 @@ LatencyEstimate estimate_latency(std::span<const double> offsets_ms, double beat
     y += std::sin(offset * to_angle);
   }
   double latency = std::atan2(y, x) / to_angle;
-  if (latency < 0.0) {
+  if (latency < -kMaxEarlyMs) {
     latency += beat_ms;
   }
 
@@ -128,6 +133,7 @@ void TimingScorer::reset() {
   beats_.clear();
   pending_hits_.clear();
   offsets_ms_.clear();
+  last_hit_.reset();
 }
 
 }  // namespace pocket

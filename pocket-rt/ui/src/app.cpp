@@ -28,6 +28,8 @@ constexpr double kUnevenSpreadMs = 20.0;
 constexpr ImVec2 kButtonSize(112.0f, 0.0f);
 constexpr float kCardGap = 18.0f;
 constexpr float kLogoHeight = 72.0f;
+constexpr auto kMinLatencyMs = static_cast<float>(-pocket::kMaxEarlyMs);
+constexpr float kMeterFadePerSecond = 3.0f;
 
 struct NfdPathFree {
   void operator()(nfdu8char_t* path) const { NFD_FreePathU8(path); }
@@ -156,19 +158,22 @@ void PocketApp::play() {
   scorer_.reset();
 
   // Without beats there's nothing to score against, so don't open the mic.
-  const bool listen = listen_enabled_ && beat_grid_.has_value();
+  const bool listen = input_ == Input::microphone && beat_grid_.has_value();
   player_ = pocket::Player::create(*loaded_buffer_, beats(), listen);
   if (!player_) {
     play_error_ = "no audio output device available";
     return;
   }
   play_error_.clear();
+  if (input_ == Input::midi) {
+    connect_midi();  // again, in case it was unplugged since
+  }
 
   player_->set_speed(speed_);
   player_->set_metronome(click_track_enabled_);
   apply_loop();
-  if (player_->listening()) {
-    player_->set_sensitivity(sensitivity_);
+  player_->set_sensitivity(sensitivity_);
+  if (beat_grid_ && (player_->listening() || midi_input_)) {
     scorer_.emplace(loaded_buffer_->sample_rate());
     scorer_->set_latency_ms(latency_ms_);
     scorer_->set_subdivision(1 << grid_index_);
@@ -230,13 +235,60 @@ void PocketApp::set_speed(float speed) {
 
 // ---------------------------------------------------------------- Trainer
 
-// Moves the beats and hits since the last frame from the Player to the scorer.
+void PocketApp::select_input(Input input, std::string midi_device) {
+  if (input != input_ || midi_device != midi_device_) {
+    // Each input has its own delay.
+    latency_ms_ = 0.0f;
+    calibration_spread_ms_.reset();
+  }
+  input_ = input;
+  midi_device_ = std::move(midi_device);
+  midi_input_.reset();
+  midi_level_ = 0.0f;
+  if (input_ == Input::midi) {
+    connect_midi();
+  }
+}
+
+// Finds the device by name, since port numbers change as devices come and go.
+void PocketApp::connect_midi() {
+  midi_input_.reset();
+  const auto devices = pocket::MidiInput::list_ports();
+  const auto device = std::find(devices.begin(), devices.end(), midi_device_);
+  if (device != devices.end()) {
+    midi_input_ = pocket::MidiInput::open(static_cast<unsigned>(device - devices.begin()));
+  }
+}
+
+// Runs even when nothing plays, so the meter shows that the device works.
+void PocketApp::poll_midi() {
+  midi_hits_.clear();
+  midi_level_ = std::max(0.0f, midi_level_ - kMeterFadePerSecond * ImGui::GetIO().DeltaTime);
+  if (!midi_input_) {
+    return;
+  }
+  for (const auto& [event, timestamp] : midi_input_->poll()) {
+    if (event.type != pocket::NoteEventType::NoteOn) {
+      continue;
+    }
+    midi_level_ = std::max(midi_level_, static_cast<float>(event.velocity) / 127.0f);
+    if (has_active_session() && !paused_) {
+      if (const auto frame = player_->frame_at(timestamp)) {
+        midi_hits_.push_back({pocket::TimingEvent::Kind::hit, *frame});
+      }
+    }
+  }
+}
+
+// Moves the beats and hits since the last frame to the scorer.
 void PocketApp::update_timing() {
+  poll_midi();
   if (!player_ || !scorer_) {
     return;
   }
   timing_events_.clear();
   player_->drain_timing(timing_events_);
+  timing_events_.insert(timing_events_.end(), midi_hits_.begin(), midi_hits_.end());
   for (const auto& event : timing_events_) {
     scorer_->add(event);
     if (calibration_) {
@@ -499,10 +551,13 @@ void PocketApp::draw_trainer() {
   draw_trainer_controls();
 
   ImGui::Spacing();
-  if (player_ && listen_enabled_ && !player_->listening() && beat_grid_) {
+  if (player_ && input_ == Input::microphone && !player_->listening() && beat_grid_) {
     ImGui::TextColored(kColorError,
                        "Couldn't open the audio input. Check System Settings > Privacy & "
                        "Security > Microphone.");
+  } else if (input_ == Input::midi && !midi_input_) {
+    ImGui::TextColored(kColorError, "%s isn't connected. Plug it in and start the song again.",
+                       midi_device_.c_str());
   }
   if (calibration_) {
     ImGui::TextColored(kColorAccent, "Calibrating: play along with the clicks... %zu/%zu",
@@ -522,14 +577,49 @@ void PocketApp::draw_trainer() {
   ImGui::EndDisabled();
 }
 
-void PocketApp::draw_trainer_controls() {
+void PocketApp::draw_input_selector() {
+  const char* current = "Off";
+  if (input_ == Input::microphone) {
+    current = "Microphone";
+  } else if (input_ == Input::midi) {
+    current = midi_device_.c_str();
+  }
+
   ImGui::BeginDisabled(has_active_session());
-  ImGui::Checkbox("Listen", &listen_enabled_);
+  ImGui::SetNextItemWidth(170.0f);
+  if (ImGui::BeginCombo("Input", current)) {
+    if (ImGui::IsWindowAppearing()) {
+      midi_devices_ = pocket::MidiInput::list_ports();
+    }
+    if (ImGui::Selectable("Off", input_ == Input::off)) {
+      select_input(Input::off);
+    }
+    if (ImGui::Selectable("Microphone", input_ == Input::microphone)) {
+      select_input(Input::microphone);
+    }
+    ImGui::SeparatorText("MIDI");
+    if (midi_devices_.empty()) {
+      ImGui::TextColored(kColorTextMuted, "No devices found");
+    }
+    for (std::size_t i = 0; i < midi_devices_.size(); ++i) {
+      ImGui::PushID(static_cast<int>(i));  // two devices can share a name
+      const bool selected = input_ == Input::midi && midi_devices_[i] == midi_device_;
+      if (ImGui::Selectable(midi_devices_[i].c_str(), selected)) {
+        select_input(Input::midi, midi_devices_[i]);
+      }
+      ImGui::PopID();
+    }
+    ImGui::EndCombo();
+  }
   ImGui::EndDisabled();
-  tooltip(beat_grid_ ? "Uses your default input (set in macOS Sound settings).\n"
-                       "Wear headphones: with speakers the mic hears the song.\n"
-                       "Takes effect on Play."
+  tooltip(beat_grid_ ? "Microphone is your default input in macOS Sound settings.\n"
+                       "Wear headphones with it, or it hears the song.\n"
+                       "MIDI takes the hits straight from an e-kit or keyboard."
                      : "No detected tempo to score against");
+}
+
+void PocketApp::draw_trainer_controls() {
+  draw_input_selector();
 
   ImGui::SameLine(0.0f, 20.0f);
   ImGui::SetNextItemWidth(80.0f);
@@ -539,18 +629,21 @@ void PocketApp::draw_trainer_controls() {
 
   ImGui::SameLine(0.0f, 20.0f);
   ImGui::SetNextItemWidth(120.0f);
+  ImGui::BeginDisabled(input_ == Input::midi);
   if (ImGui::SliderFloat("Sensitivity", &sensitivity_, 0.0f, 1.0f, "%.2f") && player_) {
     player_->set_sensitivity(sensitivity_);
   }
+  ImGui::EndDisabled();
   ImGui::SameLine();
   ImGui::PushStyleColor(ImGuiCol_PlotHistogram, kColorLedOn);
-  ImGui::ProgressBar(player_ ? player_->input_level() : 0.0f, ImVec2(70.0f, 0.0f), "");
+  const float mic_level = player_ ? player_->input_level() : 0.0f;
+  ImGui::ProgressBar(input_ == Input::midi ? midi_level_ : mic_level, ImVec2(70.0f, 0.0f), "");
   ImGui::PopStyleColor();
   tooltip("Input level");
 
   ImGui::SameLine(0.0f, 20.0f);
   ImGui::SetNextItemWidth(120.0f);
-  if (ImGui::SliderFloat("Latency", &latency_ms_, 0.0f, 600.0f, "%.0f ms") && scorer_) {
+  if (ImGui::SliderFloat("Latency", &latency_ms_, kMinLatencyMs, 600.0f, "%.0f ms") && scorer_) {
     scorer_->set_latency_ms(latency_ms_);
   }
 
@@ -565,15 +658,16 @@ void PocketApp::draw_trainer_controls() {
     player_->set_metronome(true);
   }
   ImGui::EndDisabled();
-  tooltip("While listening, play along with the metronome clicks for 8 beats\n"
+  tooltip("While a song plays, play along with the metronome clicks for 8 beats\n"
           "to measure your setup's delay.");
 }
 
 void PocketApp::draw_trainer_stats() {
   if (!scorer_ || scorer_->offsets_ms().empty()) {
     ImGui::TextColored(kColorTextMuted,
-                       listen_enabled_ ? "Press Play and play along -- your hits show up here."
-                                       : "Tick Listen, wear headphones, and press Play.");
+                       input_ != Input::off
+                           ? "Press Play and play along -- your hits show up here."
+                           : "Choose an Input, then press Play and play along.");
     return;
   }
 

@@ -14,7 +14,7 @@ If a feature needs an engine capability that doesn't exist yet (pause/seek on `P
 - `src/app.cpp`: `PocketApp`, which holds the loaded song and the `Player`, and draws one section per method: Source, Waveform, Playback, transport and Trainer.
 - `src/widgets.cpp`: the color palette and theme, plus the custom-drawn parts (waveform, timing bar, transport LED, cards). Use the palette rather than new color literals.
 
-Speed, Metronome, Loop, Sensitivity, Grid and Latency apply live. Count-in is read on Play and Resume, Listen on Play. Each frame `update_timing()` moves the Player's beat and hit events into a `pocket::TimingScorer`.
+Speed, Metronome, Loop, Sensitivity, Grid and Latency apply live. Count-in is read on Play and Resume. Input can't change while a song plays, and Play reconnects the MIDI device by name. Each frame `update_timing()` moves the Player's beats and the hits (from the mic or MIDI) into a `pocket::TimingScorer`.
 
 `loaded_buffer_` is declared before `player_` in `PocketApp` because `Player` holds a pointer into it.
 

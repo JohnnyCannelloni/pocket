@@ -60,6 +60,10 @@ ctest → verify by hand → commit → push. Remove finished worktrees *and* th
   latency to 0 (fixed). Confirmed by the user on wired headphones
   2026-12-21: "works good". MIDI input (e-kits) offered as a follow-up — it only removes the
   input-side delay, not Bluetooth output delay.
+- 2026-12-21: MIDI input added to the trainer (Input menu: Off / Microphone /
+  device names; `StreamClock` maps system time to output frames). Checked with a
+  virtual MIDI port: scores within 0.2 ms. Not yet tried on a real device. Next
+  step the user asked for: a real Mac app (`Pocket.app`).
 - **v1 scope decided 2026-12-19: ship only once the timing trainer is in**
   ("that's the heart of the application"). Packaging/signing come after it.
 - Shipping not done: UI loads the logo from an absolute source-tree path

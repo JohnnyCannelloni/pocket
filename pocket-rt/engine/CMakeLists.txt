@@ -95,9 +95,12 @@ add_executable(pocket_engine_tests
   tests/test_playback_stream.cpp
   tests/test_onset_detector.cpp
   tests/test_timing.cpp
+  tests/test_stream_clock.cpp
   tests/test_tempo.cpp
   tests/test_midi_message.cpp)
 target_link_libraries(pocket_engine_tests PRIVATE pocket_engine pocket_flags Catch2::Catch2WithMain)
+# For private headers such as stream_clock.hpp.
+target_include_directories(pocket_engine_tests PRIVATE src)
 
 # An absolute path to the MP3 fixture, so tests don't depend on ctest's
 # working directory.

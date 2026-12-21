@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -26,8 +27,12 @@ struct TimingStats {
 // How close to the grid counts as on time.
 inline constexpr double kOnTimeMs = 20.0;
 
+// People tend to play slightly ahead of a click. With MIDI that can outweigh
+// the setup's delay, so a latency may come out this far below zero.
+inline constexpr double kMaxEarlyMs = 50.0;
+
 struct LatencyEstimate {
-  double latency_ms = 0.0;  // in [0, beat_ms)
+  double latency_ms = 0.0;  // in [-kMaxEarlyMs, beat_ms - kMaxEarlyMs)
   double spread_ms = 0.0;   // how much the delay wobbled from hit to hit
 };
 
@@ -49,6 +54,10 @@ struct LatencyEstimate {
 // steps (1 = quarters, 2 = eighths, 4 = sixteenths), so it follows the song's
 // real beats rather than a fixed tempo. A hit is scored against the nearest
 // grid point once the beat after it has arrived, i.e. up to a beat late.
+//
+// Hits within 50 ms of the last counted one are ignored, so the notes of a
+// chord, or kick and hi-hat together, score once. OnsetDetector already
+// spaces its hits that way; MIDI notes arrive one by one.
 class TimingScorer {
  public:
   explicit TimingScorer(std::uint32_t sample_rate);
@@ -74,12 +83,14 @@ class TimingScorer {
   void score_pending();
 
   double sample_rate_;
+  std::uint64_t min_hit_gap_;
   double latency_frames_ = 0.0;
   int subdivision_ = 1;
 
   std::deque<double> beats_;  // the last few beat frames
   std::deque<double> pending_hits_;  // latency-adjusted, waiting for their next beat
   std::vector<double> offsets_ms_;
+  std::optional<std::uint64_t> last_hit_;  // as played, before latency
 };
 
 }  // namespace pocket

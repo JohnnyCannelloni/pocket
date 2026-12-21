@@ -101,6 +101,17 @@ TEST_CASE("TimingScorer skips hits before the first beat and across a jump", "[t
   CHECK(scorer.offsets_ms().empty());
 }
 
+TEST_CASE("TimingScorer counts notes played together once", "[timing]") {
+  TimingScorer scorer(kSampleRate);
+  // A loose chord, then a separate hit 50 ms after its first note.
+  play(scorer, beats(5),
+       {2 * kBeat, 2 * kBeat + 5 * kMs, 2 * kBeat + 49 * kMs, 2 * kBeat + 50 * kMs});
+
+  REQUIRE(scorer.offsets_ms().size() == 2);
+  CHECK(scorer.offsets_ms()[0] == Approx(0.0));
+  CHECK(scorer.offsets_ms()[1] == Approx(50.0));
+}
+
 TEST_CASE("TimingScorer stats sum up the offsets", "[timing]") {
   TimingScorer scorer(kSampleRate);
   play(scorer, beats(6),
@@ -115,6 +126,12 @@ TEST_CASE("TimingScorer stats sum up the offsets", "[timing]") {
   scorer.reset();
   CHECK(scorer.stats().count == 0);
   CHECK(scorer.offsets_ms().empty());
+}
+
+TEST_CASE("estimate_latency keeps playing slightly early as a small negative", "[timing]") {
+  // Not 490 ms, which would score wrong as soon as the speed changes.
+  const std::vector<double> offsets{-12.0, -8.0, -11.0, -9.0};
+  CHECK(pocket::estimate_latency(offsets, 500.0).latency_ms == Approx(-10.0));
 }
 
 TEST_CASE("estimate_latency handles delays shorter and longer than half a beat", "[timing]") {

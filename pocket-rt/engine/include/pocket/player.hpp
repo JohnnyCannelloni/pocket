@@ -1,6 +1,8 @@
 #pragma once
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
@@ -75,6 +77,12 @@ class Player {
   // one clock (see TimingEvent) -- feed them to a TimingScorer. Beats come in
   // order and hits come in order. UI thread only.
   void drain_timing(std::vector<TimingEvent>& out);
+
+  // Converts a system time to the clock TimingEvents use, to time hits that
+  // come from elsewhere (see MidiInput). Nullopt until audio is running, and
+  // meaningless for times during a pause.
+  [[nodiscard]] std::optional<std::uint64_t> frame_at(
+      std::chrono::steady_clock::time_point time) const noexcept;
 
   // Recent input peak, 0..1, for a level meter. 0 when not listening.
   [[nodiscard]] float input_level() const noexcept;
