@@ -1,2 +1,0 @@
-- [Pocket project](pocket-project.md) — real-time music trainer; engine/ui split, multi-agent dispatch workflow, current status
-- [Pocket working agreement](pocket-working-agreement.md) — ship fast and simple; no quizzes (changed 2026-12-14)
